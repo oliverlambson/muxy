@@ -6,18 +6,16 @@ Inspired by go-chi/mux's Mux
 from typing import Literal, overload
 
 from muxy.tree import (
-    Dispatch,
     HTTPLeafKey,
     HTTPMethod,
     LeafKey,
     Middleware,
     Node,
     WebsocketMethod,
+    _RouterBase,
     add_route,
-    build_dispatch,
     http_leaf_key,
     http_route,
-    mount_tree,
     path_params,
     route_leaf_key,
 )
@@ -48,10 +46,8 @@ async def _reject_websocket(
     await send(WebsocketCloseEvent(type="websocket.close"))
 
 
-class Router:
-    __slots__ = ("_dispatch", "_tree")
-    _tree: Node[ASGIHandler]
-    _dispatch: Dispatch[ASGIHandler] | None
+class Router(_RouterBase[ASGIHandler]):
+    __slots__ = ()
 
     def __init__(
         self,
@@ -59,11 +55,12 @@ class Router:
         not_found_handler: ASGIHTTPHandler | None = None,
         method_not_allowed_handler: ASGIHTTPHandler | None = None,
     ) -> None:
-        self._tree = Node(
-            not_found_handler=not_found_handler,
-            method_not_allowed_handler=method_not_allowed_handler,
+        super().__init__(
+            Node(
+                not_found_handler=not_found_handler,
+                method_not_allowed_handler=method_not_allowed_handler,
+            )
         )
-        self._dispatch = None
 
     @overload
     async def __call__(
@@ -120,19 +117,13 @@ class Router:
                 )
                 return
 
-    def _check_mutable(self) -> None:
-        if self._dispatch is not None:
-            msg = "Router is already finalised"
-            raise RuntimeError(msg)
-
     def finalize(self) -> None:
         """Freeze registrations and compose middleware once per route.
 
         Called automatically at ASGI lifespan startup. Repeated calls are harmless.
         A finalised router can still be mounted into another router.
         """
-        if self._dispatch is None:
-            self._dispatch = build_dispatch(self._tree, _reject_websocket)
+        self._finalize(_reject_websocket)
 
     @overload
     def _handler(
@@ -163,8 +154,8 @@ class Router:
         More specific registrations take precedence. Use method(None, ...) for
         a fallback that only handles HTTP.
         """
-        self._check_mutable()
-        self._tree = add_route(self._tree, LeafKey.ANY, path, handler, middleware)
+        with self._edit():
+            self._tree = add_route(self._tree, LeafKey.ANY, path, handler, middleware)
 
     @overload
     def method(
@@ -190,14 +181,14 @@ class Router:
         middleware: tuple[Middleware[ASGIHandler], ...] = (),
     ) -> None:
         """Registers handler in tree at path for method, with optional middleware."""
-        self._check_mutable()
-        self._tree = add_route(
-            self._tree,
-            route_leaf_key(method),
-            path,
-            handler,
-            middleware,
-        )
+        with self._edit():
+            self._tree = add_route(
+                self._tree,
+                route_leaf_key(method),
+                path,
+                handler,
+                middleware,
+            )
 
     def connect(
         self,
@@ -291,29 +282,27 @@ class Router:
 
     def not_found(self, handler: ASGIHTTPHandler) -> None:
         """Registers http handler for paths that can't be found."""
-        self._check_mutable()
-        if self._tree.not_found_handler is not None:
-            msg = "not found handler is already set"
-            raise ValueError(msg)
-        self._tree = self._tree.update(not_found_handler=handler)
+        with self._edit():
+            if self._tree.not_found_handler is not None:
+                msg = "not found handler is already set"
+                raise ValueError(msg)
+            self._tree = self._tree.update(not_found_handler=handler)
 
     def method_not_allowed(self, handler: ASGIHTTPHandler) -> None:
         """Registers http handler for paths where the method is unresolved."""
-        self._check_mutable()
-        if self._tree.method_not_allowed_handler is not None:
-            msg = "method not allowed handler is already set"
-            raise ValueError(msg)
-        self._tree = self._tree.update(method_not_allowed_handler=handler)
+        with self._edit():
+            if self._tree.method_not_allowed_handler is not None:
+                msg = "method not allowed handler is already set"
+                raise ValueError(msg)
+            self._tree = self._tree.update(method_not_allowed_handler=handler)
 
     def use(self, *middleware: Middleware[ASGIHandler]) -> None:
         """Adds middleware to tree."""
-        self._check_mutable()
-        self._tree = self._tree.update(middleware=self._tree.middleware + middleware)
+        with self._edit():
+            self._tree = self._tree.update(
+                middleware=self._tree.middleware + middleware
+            )
 
     def mount(self, path: str, router: Router) -> None:
         """Merges in another router at path."""
-        self._check_mutable()
-        if path.endswith("/") and path != "/":
-            msg = "mount path cannot end in /"
-            raise ValueError(msg)
-        self._tree = mount_tree(path, self._tree, router._tree)
+        self._mount(path, router)

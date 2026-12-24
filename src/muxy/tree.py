@@ -3,11 +3,13 @@
 Inspired by go 1.22+ net/http's routingNode
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
+from threading import RLock
 from typing import Literal, Never
 
 path_params: ContextVar[dict[str, str]] = ContextVar("path_params")
@@ -177,8 +179,9 @@ def find_handler[T](
     handlers. WebSocket requests try WEBSOCKET then ANY. Return a None handler
     on a WebSocket miss so the server adapter can reject the upgrade.
 
-    Returns (composed handler, registered middleware, params, route_pattern).
-    The route pattern is e.g. "/user/{id}" or "" for error handlers.
+    Returns (handler, unapplied middleware, params, route_pattern). On a
+    finalised tree the handler is ready to call and the middleware tuple
+    is empty. The route pattern is e.g. "/user/{id}" or "" for errors.
     """
     segments = path[1:].split("/")  # assumes leading "/"
 
@@ -209,10 +212,10 @@ def find_handler[T](
     if leaf is None:
         leaf = current.children.get(LeafKey.ANY)
     if leaf is not None and leaf.handler is not None:
-        handler = (
-            leaf.wrapped_handler if leaf.wrapped_handler is not None else leaf.handler
-        )
-        return handler, leaf.middleware, params, "/" + "/".join(route_parts)
+        pattern = "/" + "/".join(route_parts)
+        if leaf.wrapped_handler is not None:
+            return leaf.wrapped_handler, (), params, pattern
+        return leaf.handler, leaf.middleware, params, pattern
 
     if (
         method is not LeafKey.WEBSOCKET
@@ -324,7 +327,7 @@ def finalize_tree[T](
     return Node(
         handler=tree.handler,
         wrapped_handler=wrapped,
-        middleware=middleware,
+        middleware=middleware if tree.handler is not None else (),
         children=FrozenDict({k: finalize(child) for k, child in tree.children.items()}),
         wildcard=wildcard,
         catchall=catchall,
@@ -336,17 +339,8 @@ def finalize_tree[T](
 type Dispatch[T] = Callable[[str, LeafKey], tuple[T, dict[str, str], str]]
 
 
-def build_dispatch[T](tree: Node[T], reject_websocket: T) -> Dispatch[T]:
+def _build_dispatch[T](root: Node[T], reject_websocket: T) -> Dispatch[T]:
     """Cache lookups per router so equal registrations never share wrappers."""
-    if tree.not_found_handler is None:
-        msg = "Router does not have not_found_handler"
-        raise ValueError(msg)
-    if tree.method_not_allowed_handler is None:
-        msg = "Router does not have method_not_allowed_handler"
-        raise ValueError(msg)
-    root = finalize_tree(
-        tree, tree.not_found_handler, tree.method_not_allowed_handler, ()
-    )
 
     @lru_cache(maxsize=1024)
     def dispatch(path: str, method: LeafKey) -> tuple[T, dict[str, str], str]:
@@ -356,6 +350,66 @@ def build_dispatch[T](tree: Node[T], reject_websocket: T) -> Dispatch[T]:
         return handler, params, route
 
     return dispatch
+
+
+class _RouterBase[T]:
+    """Shared registration and startup lifecycle for the two server adapters."""
+
+    __slots__ = ("_dispatch", "_lock", "_registrations", "_tree")
+    _tree: Node[T]
+
+    def __init__(self, tree: Node[T]) -> None:
+        self._tree = tree
+        # Save the original tree when we freeze it for dispatch.
+        self._registrations: Node[T] | None = None
+        self._dispatch: Dispatch[T] | None = None
+        self._lock = RLock()
+
+    @contextmanager
+    def _edit(self) -> Generator[None]:
+        with self._lock:
+            if self._registrations is not None:
+                msg = "Router is already finalised or being finalised"
+                raise RuntimeError(msg)
+            yield
+
+    def _mount(self, path: str, router: _RouterBase[T]) -> None:
+        with self._edit():
+            if path.endswith("/") and path != "/":
+                msg = "mount path cannot end in /"
+                raise ValueError(msg)
+            # Snapshot the child's registrations, including during worker startup.
+            child = router._tree
+            self._tree = mount_tree(path, self._tree, router._registrations or child)
+
+    def _finalize(self, reject_websocket: T) -> None:
+        # Granian's threaded workers can initialise the same router concurrently.
+        with self._lock:
+            if self._dispatch is not None:
+                return
+            if self._registrations is not None:
+                msg = "Router finalisation is already in progress"
+                raise RuntimeError(msg)
+            tree = self._tree
+            if tree.not_found_handler is None:
+                msg = "Router does not have not_found_handler"
+                raise ValueError(msg)
+            if tree.method_not_allowed_handler is None:
+                msg = "Router does not have method_not_allowed_handler"
+                raise ValueError(msg)
+
+            # Freeze before calling user factories. Failed startup can be retried.
+            self._registrations = tree
+            try:
+                root = finalize_tree(
+                    tree, tree.not_found_handler, tree.method_not_allowed_handler, ()
+                )
+                dispatch = _build_dispatch(root, reject_websocket)
+                self._tree = root
+                self._dispatch = dispatch
+            finally:
+                if self._dispatch is None:
+                    self._registrations = None
 
 
 def _construct_route_tree[T](

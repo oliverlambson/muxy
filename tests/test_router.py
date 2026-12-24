@@ -1,4 +1,6 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Protocol
 
 import pytest
@@ -23,6 +25,7 @@ from muxy.rsgi import (
     WebsocketProtocol,
     WebsocketScope,
 )
+from muxy.tree import format_routes
 
 mock_proto = MockHTTPProtocol()
 
@@ -278,6 +281,51 @@ def test_finalized_router_rejects_changes() -> None:
         router.method_not_allowed(handler)
 
 
+def test_concurrent_startup_builds_one_chain() -> None:
+    started, second_worker = Event(), Event()
+    built: list[RSGIHTTPHandler] = []
+
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        pass
+
+    def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        built.append(f)
+        started.set()
+        assert second_worker.wait(timeout=5)
+        return f
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(middleware,))
+
+    def start_second_worker() -> None:
+        second_worker.set()
+        router.finalize()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(router.finalize)
+        assert started.wait(timeout=5)
+        second = pool.submit(start_second_worker)
+        first.result(timeout=5)
+        second.result(timeout=5)
+    assert built == [handler]
+
+
+def test_factories_cannot_change_or_refinalize_router() -> None:
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        pass
+
+    def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        with pytest.raises(RuntimeError, match="finalised"):
+            router.get("/late", handler)
+        with pytest.raises(RuntimeError, match="in progress"):
+            router.finalize()
+        return f
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(middleware,))
+    router.finalize()
+
+
 @pytest.mark.asyncio
 async def test_failed_finalization_can_be_retried() -> None:
     calls: list[str] = []
@@ -450,10 +498,11 @@ async def test_middleware_order() -> None:
     router.not_found(not_found)
     router.method_not_allowed(method_not_allowed)
     router.finalize()
-
-    await router.__rsgi__(mock_scope("/test", "GET"), mock_proto)
     # The innermost middleware is constructed first.
-    assert call_order == ["middleware2", "middleware1", "handler"]
+    assert call_order == ["middleware2", "middleware1"]
+    for _ in range(2):
+        await router.__rsgi__(mock_scope("/test", "GET"), mock_proto)
+    assert call_order == ["middleware2", "middleware1", "handler", "handler"]
 
 
 @pytest.mark.asyncio
@@ -704,6 +753,9 @@ async def test_middleware_state_belongs_to_each_mounted_route() -> None:
     child.use(count)
     child.get("/room/{id}", handler)
     child.finalize()
+    listing = format_routes(child._tree, verbose=True)
+    assert f"{handler.__qualname__}   [{count.__qualname__}]" in listing
+    assert "None" not in listing
 
     def make_parent() -> Router:
         parent = Router(not_found_handler=handler, method_not_allowed_handler=handler)
@@ -762,8 +814,9 @@ async def test_mixed_routes_with_mounted_websocket() -> None:
         assert http_route.get() == "/rooms/{id}"
         proto.close(401)
 
-    child = Router()
+    child = Router(not_found_handler=http, method_not_allowed_handler=http)
     child.websocket("/{id}", ws, middleware=(ws_only,))
+    child.finalize()
     router = Router(not_found_handler=http, method_not_allowed_handler=http)
     router.use(proxy_headers(trusted_proxies=frozenset({"*"})), otel(), compress())
     router.get("/rooms/{id}", http, middleware=(http_only,))

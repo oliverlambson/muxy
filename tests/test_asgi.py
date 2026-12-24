@@ -1,6 +1,6 @@
 """Exercise the private ASGI adapter's side of the shared route lookup."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -66,15 +66,6 @@ async def test_lifespan_composes_mounted_middleware_once() -> None:
     child.finalize()
     parent = Router(not_found_handler=handler, method_not_allowed_handler=handler)
     parent.mount("/api", child)
-    receive = AsyncMock(
-        side_effect=[{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
-    )
-    await parent({"type": "lifespan", "version": "3.0"}, receive, AsyncMock())
-    assert built == [handler, handler]
-
-    parent.finalize()
-    with pytest.raises(RuntimeError, match="finalised"):
-        parent.get("/new", handler)
     scope = HTTPScope(
         type="http",
         version="3.0",
@@ -85,7 +76,39 @@ async def test_lifespan_composes_mounted_middleware_once() -> None:
         query_string=b"",
         headers=[],
     )
+    with pytest.raises(RuntimeError, match="finalize"):
+        await parent(scope, AsyncMock(), AsyncMock())
+    receive = AsyncMock(
+        side_effect=[{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+    )
+    await parent({"type": "lifespan", "version": "3.0"}, receive, AsyncMock())
+    assert built == [handler, handler]
+
+    parent.finalize()
+    with pytest.raises(RuntimeError, match="finalised"):
+        parent.get("/new", handler)
     for _ in range(2):
         await parent(scope, AsyncMock(), AsyncMock())
     assert handler.await_count == 2
     assert built == [handler, handler]
+
+
+@pytest.mark.filterwarnings(
+    "ignore:The implementation of muxy-asgi is incomplete:UserWarning"
+)
+@pytest.mark.asyncio
+async def test_failed_middleware_setup_reports_lifespan_failure() -> None:
+    from muxy._asgi import Router
+
+    handler, send = AsyncMock(), AsyncMock()
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(Mock(return_value=None),))
+    receive = AsyncMock(return_value={"type": "lifespan.startup"})
+    await router({"type": "lifespan", "version": "3.0"}, receive, send)
+    send.assert_awaited_once_with(
+        {
+            "type": "lifespan.startup.failed",
+            "message": "Middleware must return a handler",
+        }
+    )
+    handler.assert_not_awaited()
