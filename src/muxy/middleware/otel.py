@@ -11,7 +11,7 @@ import time
 from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
 
     from muxy.rsgi import (
         BuiltinMiddleware,
@@ -119,7 +119,7 @@ class _TracingHTTPProtocol:
     async def __call__(self) -> bytes:
         return await self._proto()
 
-    def __aiter__(self) -> bytes:
+    def __aiter__(self) -> AsyncIterator[bytes]:
         return self._proto.__aiter__()
 
     async def client_disconnect(self) -> None:

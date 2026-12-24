@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable
+    from collections.abc import AsyncIterator, Buffer, Callable
     from typing import Literal
 
     from muxy.rsgi import (
@@ -335,7 +335,7 @@ class _CompressingHTTPProtocol:
         """Read whole body."""
         return await self._proto()  # passthrough
 
-    def __aiter__(self) -> bytes:
+    def __aiter__(self) -> AsyncIterator[bytes]:
         """Read body chunks."""
         return self._proto.__aiter__()  # passthrough
 

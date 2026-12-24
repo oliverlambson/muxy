@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -69,7 +69,7 @@ class MockHTTPProtocol:
     async def __call__(self) -> bytes:
         raise NotImplementedError
 
-    def __aiter__(self) -> bytes:
+    def __aiter__(self) -> AsyncIterator[bytes]:
         raise NotImplementedError
 
     async def client_disconnect(self) -> None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from asyncio import AbstractEventLoop
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Literal, Protocol, overload, runtime_checkable
 
 
@@ -151,7 +151,7 @@ class HTTPProtocol(Protocol):
         """whole body"""
         ...
 
-    def __aiter__(self) -> bytes:
+    def __aiter__(self) -> AsyncIterator[bytes]:
         """body chunks"""
         ...
 
