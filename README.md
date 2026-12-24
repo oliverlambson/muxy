@@ -45,6 +45,37 @@ def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
     ...
 ```
 
+## Middleware lifetime
+
+Granian calls `router.finalize()` at startup. Call it yourself before dispatching
+requests directly in tests. Repeated calls are harmless. Once finalised, the
+router rejects new routes, middleware, error handlers and mounts. You can still
+mount it into a parent that is being built.
+
+Previously, Muxy called `middleware(handler)` on each request. Now each router
+builds its own middleware chain per route during finalisation. If setup fails,
+the error surfaces at startup and retrying rebuilds the chains.
+
+The returned handler still runs on each request. For `GET /users/{id}`,
+requests to `/users/1` and `/users/2` share a wrapper. A standalone child
+and each of its mounts get separate wrappers. If multiple worker threads share
+a router, the wrapper can also run on different event loops.
+
+```python
+from time import monotonic
+
+def timing(handler):
+    # Anything created here is shared by concurrent requests to this route.
+    async def wrapped(scope, proto):
+        started = monotonic()  # Each request gets its own timer.
+        try:
+            await handler(scope, proto)
+        finally:
+            print(scope.path, monotonic() - started)
+
+    return wrapped
+```
+
 ## Inspiration
 
 Go's `net/http` and `go-chi/chi` are inspirations for `muxy`. I wanted their simplicity

@@ -162,6 +162,24 @@ def test_finalize_tree() -> None:
         middleware=(),
     )
     assert tree == finalized_tree
+    handler, remaining, _, _ = find_handler("/admin/user/1/rename", LeafKey.POST, tree)
+    assert remaining == ()
+    assert handler is not None
+    assert handler() == (
+        "admin_user_rename.admin_user_rename_middleware.admin_user_middleware.admin_middleware"
+    )
+
+
+def test_mount_finalized_tree_preserves_one_chain() -> None:
+    child = finalize_tree(
+        unfinalized_tree, not_found_handler, method_not_allowed_handler, ()
+    )
+    parent = mount_tree("/api", Node(), child)
+    root = finalize_tree(parent, not_found_handler, method_not_allowed_handler, ())
+    handler, remaining, _, _ = find_handler("/api/admin", LeafKey.GET, root)
+    assert handler is not None
+    assert handler() == "admin_home.admin_middleware"
+    assert remaining == ()
 
 
 def test_mount_tree() -> None:
@@ -312,16 +330,16 @@ def static_method_not_allowed_handler():
 
 
 # middleware
-def admin_middleware(s):
-    return s + ".admin_middleware"
+def admin_middleware(handler):
+    return lambda: handler() + ".admin_middleware"
 
 
-def admin_user_middleware(s):
-    return s + ".admin_user_middleware"
+def admin_user_middleware(handler):
+    return lambda: handler() + ".admin_user_middleware"
 
 
-def admin_user_rename_middleware(s):
-    return s + ".admin_user_rename_middleware"
+def admin_user_rename_middleware(handler):
+    return lambda: handler() + ".admin_user_rename_middleware"
 
 
 unfinalized_tree = Node(
@@ -434,10 +452,6 @@ finalized_tree = Node(
                                                 ),
                                                 not_found_handler=admin_not_found_handler,
                                                 method_not_allowed_handler=method_not_allowed_handler,
-                                                middleware=(
-                                                    admin_middleware,
-                                                    admin_user_middleware,
-                                                ),
                                             ),
                                             "transaction": Node(
                                                 wildcard=WildCardNode(
@@ -447,52 +461,35 @@ finalized_tree = Node(
                                                             {
                                                                 LeafKey.GET: Node(
                                                                     handler=admin_user_transaction_view_handler,
-                                                                    not_found_handler=admin_not_found_handler,
-                                                                    method_not_allowed_handler=method_not_allowed_handler,
                                                                     middleware=(
                                                                         admin_middleware,
                                                                         admin_user_middleware,
                                                                     ),
+                                                                    not_found_handler=admin_not_found_handler,
+                                                                    method_not_allowed_handler=method_not_allowed_handler,
                                                                 ),
                                                             }
                                                         ),
                                                         not_found_handler=admin_not_found_handler,
                                                         method_not_allowed_handler=method_not_allowed_handler,
-                                                        middleware=(
-                                                            admin_middleware,
-                                                            admin_user_middleware,
-                                                        ),
                                                     ),
                                                 ),
                                                 not_found_handler=admin_not_found_handler,
                                                 method_not_allowed_handler=method_not_allowed_handler,
-                                                middleware=(
-                                                    admin_middleware,
-                                                    admin_user_middleware,
-                                                ),
                                             ),
                                         }
                                     ),
                                     not_found_handler=admin_not_found_handler,
                                     method_not_allowed_handler=method_not_allowed_handler,
-                                    middleware=(
-                                        admin_middleware,
-                                        admin_user_middleware,
-                                    ),
                                 ),
                             ),
                             not_found_handler=admin_not_found_handler,
                             method_not_allowed_handler=method_not_allowed_handler,
-                            middleware=(
-                                admin_middleware,
-                                admin_user_middleware,
-                            ),
                         ),
                     }
                 ),
                 not_found_handler=admin_not_found_handler,
                 method_not_allowed_handler=method_not_allowed_handler,
-                middleware=(admin_middleware,),
             ),
             "static": Node(
                 catchall=CatchAllNode(

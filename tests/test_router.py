@@ -1,3 +1,6 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Protocol
 
 import pytest
@@ -22,8 +25,13 @@ from muxy.rsgi import (
     WebsocketProtocol,
     WebsocketScope,
 )
+from muxy.tree import format_routes
 
 mock_proto = MockHTTPProtocol()
+
+
+class Handler[S, P](Protocol):
+    async def __call__(self, scope: S, proto: P, /) -> None: ...
 
 
 # --- HTTP method tests --------------------------------------------------------
@@ -248,6 +256,116 @@ def test_finalize_without_method_not_allowed_raises() -> None:
         router.finalize()
 
 
+def test_finalized_router_rejects_changes() -> None:
+    async def handler(scope: Scope, proto: HTTPProtocol | WebsocketProtocol) -> None:
+        pass
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.finalize()
+
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.get("/new", handler)
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.websocket("/new", handler)
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.method(None, "/new", handler)
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.handle("/new", handler)
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.use(compress())
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.mount("/new", Router())
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.not_found(handler)
+    with pytest.raises(RuntimeError, match="finalised"):
+        router.method_not_allowed(handler)
+
+
+def test_concurrent_startup_builds_one_chain() -> None:
+    started, second_worker, release = Event(), Event(), Event()
+    built: list[RSGIHTTPHandler] = []
+
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        pass
+
+    def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        built.append(f)
+        started.set()
+        assert release.wait(timeout=5)
+        return f
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(middleware,))
+
+    def start_second_worker() -> None:
+        second_worker.set()
+        router.finalize()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(router.finalize)
+        assert started.wait(timeout=5)
+        second = pool.submit(start_second_worker)
+        try:
+            assert second_worker.wait(timeout=5)
+            # Both workers must wait until the first factory returns.
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.05)
+        finally:
+            release.set()
+        first.result(timeout=5)
+        second.result(timeout=5)
+    assert built == [handler]
+
+
+def test_factories_cannot_change_or_refinalize_router() -> None:
+    built: list[RSGIHTTPHandler] = []
+
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        pass
+
+    def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        with pytest.raises(RuntimeError, match="finalised"):
+            router.get("/late", handler)
+        with pytest.raises(RuntimeError, match="in progress"):
+            router.finalize()
+        built.append(f)
+        return f
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(middleware,))
+    router.finalize()
+    assert built == [handler]
+
+
+@pytest.mark.asyncio
+async def test_failed_finalization_can_be_retried() -> None:
+    calls: list[str] = []
+
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        calls.append(scope.path)
+
+    def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        if not ready:
+            msg = "middleware unavailable"
+            raise ValueError(msg)
+        return f
+
+    router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    router.get("/", handler, middleware=(middleware,))
+    ready = False
+    with pytest.raises(ValueError, match="middleware unavailable"):
+        router.finalize()
+    with pytest.raises(RuntimeError, match="finalize"):
+        await router.__rsgi__(mock_scope(), mock_proto)
+
+    ready = True
+    router.get("/new", handler)
+    router.__rsgi_init__(asyncio.get_running_loop())
+    await router.__rsgi__(mock_scope(), mock_proto)
+    await router.__rsgi__(mock_scope("/new"), mock_proto)
+    assert calls == ["/", "/new"]
+
+
 def test_duplicate_not_found_raises() -> None:
     """Test setting not_found twice raises ValueError."""
 
@@ -391,13 +509,11 @@ async def test_middleware_order() -> None:
     router.not_found(not_found)
     router.method_not_allowed(method_not_allowed)
     router.finalize()
-
-    await router.__rsgi__(mock_scope("/test", "GET"), mock_proto)
-    # Middleware is applied via reduce with reversed order, so:
-    # - middleware2 wraps handler first (innermost)
-    # - middleware1 wraps that result (outermost)
-    # During wrapping, middleware2 is called first, then middleware1
-    assert call_order == ["middleware2", "middleware1", "handler"]
+    # The innermost middleware is constructed first.
+    assert call_order == ["middleware2", "middleware1"]
+    for _ in range(2):
+        await router.__rsgi__(mock_scope("/test", "GET"), mock_proto)
+    assert call_order == ["middleware2", "middleware1", "handler", "handler"]
 
 
 @pytest.mark.asyncio
@@ -473,12 +589,20 @@ async def test_mount_preserves_handlers() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
 
-    child = Router()
+    async def users_not_found(s: HTTPScope, p: HTTPProtocol) -> None:
+        called.append("users 404")
+
+    child = Router(
+        not_found_handler=not_found, method_not_allowed_handler=method_not_allowed
+    )
     child.get("/users", child_handler)
+    child.finalize()
 
     parent = Router()
     parent.get("/", parent_handler)
     parent.mount("/api", child)
+    # An inherited default on /users must not conflict with an explicit override.
+    parent.mount("/api/users", Router(not_found_handler=users_not_found))
     parent.not_found(not_found)
     parent.method_not_allowed(method_not_allowed)
     parent.finalize()
@@ -489,6 +613,12 @@ async def test_mount_preserves_handlers() -> None:
     called.clear()
     await parent.__rsgi__(mock_scope("/api/users", "GET"), mock_proto)
     assert called == ["child"]
+
+    called.clear()
+    await parent.__rsgi__(mock_scope("/api/missing"), mock_proto)
+    await parent.__rsgi__(mock_scope("/api/users/missing"), mock_proto)
+    await parent.__rsgi__(mock_scope("/api/users", "POST"), mock_proto)
+    assert called == ["404", "users 404", "405"]
 
 
 @pytest.mark.asyncio
@@ -535,10 +665,17 @@ async def test_mount_at_root_multiple_with_middleware() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
 
+    built: list[str] = []
+
     def make_middleware(name: str) -> RouterMiddleware:
-        def middleware[T](f: T) -> T:
-            called.append(f"mw_{name}")
-            return f
+        def middleware[S, P](f: Handler[S, P]) -> Handler[S, P]:
+            built.append(name)
+
+            async def wrapped(scope: S, proto: P) -> None:
+                called.append(f"mw_{name}")
+                await f(scope, proto)
+
+            return wrapped
 
         return middleware
 
@@ -557,6 +694,10 @@ async def test_mount_at_root_multiple_with_middleware() -> None:
     parent.method_not_allowed(method_not_allowed)
     parent.finalize()
 
+    parent.finalize()
+    assert sorted(built) == ["a", "b"]
+    assert called == []
+
     # /a should only have child1's middleware
     await parent.__rsgi__(mock_scope("/a", "GET"), mock_proto)
     assert called == ["mw_a", "handler_a"]
@@ -565,11 +706,14 @@ async def test_mount_at_root_multiple_with_middleware() -> None:
     called.clear()
     await parent.__rsgi__(mock_scope("/b", "GET"), mock_proto)
     assert called == ["mw_b", "handler_b"]
+    assert sorted(built) == ["a", "b"]
 
 
+@pytest.mark.parametrize("finalize_child", [False, True])
+@pytest.mark.parametrize("mount", ["/", "/api"])
 @pytest.mark.asyncio
-async def test_mount_at_root_with_parent_middleware() -> None:
-    """Test that parent middleware is applied before child middleware when mounting at root."""
+async def test_mounted_middleware_order(mount: str, *, finalize_child: bool) -> None:
+    """Mounting must preserve each explicit registration exactly once."""
     called: list[str] = []
 
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
@@ -580,9 +724,6 @@ async def test_mount_at_root_with_parent_middleware() -> None:
 
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
-
-    class Handler[S, P](Protocol):
-        async def __call__(self, scope: S, proto: P, /) -> None: ...
 
     def make_middleware(name: str) -> RouterMiddleware:
         def middleware[S, P](f: Handler[S, P]) -> Handler[S, P]:
@@ -596,18 +737,69 @@ async def test_mount_at_root_with_parent_middleware() -> None:
 
     child = Router()
     child.use(make_middleware("child"))
-    child.get("/users", handler)
+    route = make_middleware("route")
+    child.get("/users", handler, middleware=(route, route))
+    if finalize_child:
+        child.not_found(not_found)
+        child.method_not_allowed(method_not_allowed)
+        child.finalize()
 
     parent = Router()
     parent.use(make_middleware("parent"))
-    parent.mount("/", child)
     parent.not_found(not_found)
     parent.method_not_allowed(method_not_allowed)
+    parent.mount(mount, child)
     parent.finalize()
 
-    # Parent middleware should be applied first, then child middleware
-    await parent.__rsgi__(mock_scope("/users", "GET"), mock_proto)
-    assert called == ["mw_parent", "mw_child", "handler"]
+    await parent.__rsgi__(mock_scope(mount.rstrip("/") + "/users"), mock_proto)
+    assert called == ["mw_parent", "mw_child", "mw_route", "mw_route", "handler"]
+
+
+@pytest.mark.asyncio
+async def test_middleware_state_belongs_to_each_mounted_route() -> None:
+    seen: list[tuple[str, int]] = []
+
+    def count[S, P](handler: Handler[S, P]) -> Handler[S, P]:
+        calls = 0
+
+        async def wrapped(scope: S, proto: P) -> None:
+            nonlocal calls
+            calls += 1
+            seen.append((path_params.get()["id"], calls))
+            await handler(scope, proto)
+
+        return wrapped
+
+    async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        await asyncio.sleep(0)
+        assert scope.path.endswith("/" + path_params.get()["id"])
+
+    child = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    child.use(count)
+    child.get("/room/{id}", handler)
+    child.finalize()
+    listing = format_routes(child._tree, verbose=True)
+    assert f"{handler.__qualname__}   [{count.__qualname__}]" in listing
+    assert "None" not in listing
+
+    def make_parent() -> Router:
+        parent = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+        parent.mount("/a", child)
+        parent.mount("/b", child)
+        parent.finalize()
+        return parent
+
+    parent = make_parent()
+    await asyncio.gather(
+        parent.__rsgi__(mock_scope("/a/room/1"), mock_proto),
+        parent.__rsgi__(mock_scope("/a/room/2"), mock_proto),
+    )
+    parent.finalize()
+    await parent.__rsgi__(mock_scope("/a/room/1"), mock_proto)
+    await parent.__rsgi__(mock_scope("/b/room/1"), mock_proto)
+    await child.__rsgi__(mock_scope("/room/1"), mock_proto)
+    await make_parent().__rsgi__(mock_scope("/a/room/1"), mock_proto)
+    assert seen == [("1", 1), ("2", 2), ("1", 3), ("1", 1), ("1", 1), ("1", 1)]
 
 
 # --- Protocol dispatch --------------------------------------------------------
@@ -647,8 +839,9 @@ async def test_mixed_routes_with_mounted_websocket() -> None:
         assert http_route.get() == "/rooms/{id}"
         proto.close(401)
 
-    child = Router()
+    child = Router(not_found_handler=http, method_not_allowed_handler=http)
     child.websocket("/{id}", ws, middleware=(ws_only,))
+    child.finalize()
     router = Router(not_found_handler=http, method_not_allowed_handler=http)
     router.use(proxy_headers(trusted_proxies=frozenset({"*"})), otel(), compress())
     router.get("/rooms/{id}", http, middleware=(http_only,))
