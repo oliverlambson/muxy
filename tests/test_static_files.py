@@ -3,11 +3,7 @@ from typing import ClassVar
 
 import pytest
 from conftest import MockHTTPProtocol, mock_scope
-from cramjam import (
-    brotli,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-    gzip,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-    zstd,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-)
+from cramjam import brotli, gzip, zstd
 
 from muxy.apps.static_files import (
     DEFAULT_COMPRESSIBLE_EXTENSIONS,

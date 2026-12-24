@@ -1,7 +1,12 @@
 from typing import Any, cast
 
 import pytest
-from conftest import MockHTTPProtocol, mock_scope
+from conftest import (
+    MockHTTPProtocol,
+    MockWebsocketProtocol,
+    MockWebsocketScope,
+    mock_scope,
+)
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -11,7 +16,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from muxy.middleware.otel import otel
 from muxy.middleware.proxy_headers import proxy_headers
-from muxy.rsgi import HTTPProtocol, HTTPScope, RSGIHTTPHandler
+from muxy.rsgi import HTTPProtocol, HTTPScope, WebsocketProtocol, WebsocketScope
 from muxy.tree import http_route, path_params
 
 
@@ -48,7 +53,7 @@ async def test_basic_span(
         proto.response_str(200, [("content-type", "text/plain")], "ok")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/hello", method="GET")
     proto = MockHTTPProtocol()
@@ -76,7 +81,7 @@ async def test_span_name_with_route_pattern(
         proto.response_str(200, [], "ok")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/user/123", method="GET")
     proto = MockHTTPProtocol()
@@ -100,7 +105,7 @@ async def test_path_params_multiple(
         proto.response_str(200, [], "ok")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/user/42/post/99", method="GET")
     proto = MockHTTPProtocol()
@@ -125,7 +130,7 @@ async def test_span_name_without_route(
         proto.response_str(404, [], "not found")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/missing", method="GET")
     proto = MockHTTPProtocol()
@@ -150,7 +155,7 @@ async def test_5xx_sets_error_status(
         proto.response_str(500, [], "internal server error")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -173,7 +178,7 @@ async def test_4xx_does_not_set_error(
         proto.response_str(404, [], "not found")
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -197,7 +202,7 @@ async def test_exception_records_and_raises(
         raise RuntimeError(msg)
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -224,19 +229,12 @@ async def test_websocket_passthrough(
 ) -> None:
     called = False
 
-    async def handler(scope, proto) -> None:
+    async def handler(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
         nonlocal called
         called = True
 
-    mw = otel(tracer_provider=provider)
-    wrapped = mw(handler)
-
-    class FakeWsScope:
-        proto = "ws"
-        method = "GET"
-        path = "/"
-
-    await wrapped(FakeWsScope(), None)  # ty: ignore[invalid-argument-type]
+    wrapped = otel(tracer_provider=provider)(handler)
+    await wrapped(MockWebsocketScope(), MockWebsocketProtocol())
 
     assert called
     assert len(exporter.get_finished_spans()) == 0
@@ -253,7 +251,7 @@ async def test_attributes_populated(
         proto.response_empty(204, [])
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(
         path="/search",
@@ -297,7 +295,7 @@ async def test_client_port_captured_when_allowlisted(
         tracer_provider=provider,
         captured_span_attributes=("client.port",),
     )
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(client="127.0.0.1:54321")
     proto = MockHTTPProtocol()
@@ -324,7 +322,7 @@ async def test_default_request_header_allowlist_captured(
         proto.response_empty(200, [])
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(
         headers={
@@ -356,7 +354,7 @@ async def test_custom_request_header_allowlist(
         tracer_provider=provider,
         captured_request_headers=("x-forwarded-for",),
     )
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(
         headers={
@@ -383,7 +381,7 @@ async def test_server_address_uses_scope_server_without_server_port(
         proto.response_empty(200, [])
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(
         server="localhost:8080",
@@ -412,11 +410,8 @@ async def test_client_and_network_peer_attributes_with_proxy_headers(
     async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
         proto.response_empty(200, [])
 
-    wrapped = cast(
-        "RSGIHTTPHandler",
-        proxy_headers(trusted_proxies=frozenset({"*"}))(
-            otel(tracer_provider=provider)(handler)
-        ),
+    wrapped = proxy_headers(trusted_proxies=frozenset({"*"}))(
+        otel(tracer_provider=provider)(handler)
     )
 
     scope = mock_scope(
@@ -464,7 +459,7 @@ async def test_response_method_captures_status(
         getattr(proto, response_method)(*response_args)
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -489,7 +484,7 @@ async def test_distributed_tracing_propagation(
         proto.response_empty(200, [])
 
     mw = otel(tracer_provider=provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     trace_id = "0af7651916cd43dd8448eb211c80319c"
     parent_span_id = "b7ad6b7169203331"
@@ -527,7 +522,7 @@ async def test_custom_tracer_provider() -> None:
         proto.response_empty(200, [])
 
     mw = otel(tracer_provider=custom_provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -567,7 +562,7 @@ async def test_request_duration_recorded(
         proto.response_str(200, [], "ok")
 
     mw = otel(tracer_provider=provider, meter_provider=meter_provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/hello", method="GET")
     proto = MockHTTPProtocol()
@@ -599,7 +594,7 @@ async def test_active_requests_incremented_and_decremented(
         proto.response_str(200, [], "ok")
 
     mw = otel(tracer_provider=provider, meter_provider=meter_provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope()
     proto = MockHTTPProtocol()
@@ -626,7 +621,7 @@ async def test_duration_metric_attributes_without_route(
         proto.response_str(404, [], "not found")
 
     mw = otel(tracer_provider=provider, meter_provider=meter_provider)
-    wrapped = cast("RSGIHTTPHandler", mw(handler))
+    wrapped = mw(handler)
 
     scope = mock_scope(path="/missing", method="GET")
     proto = MockHTTPProtocol()

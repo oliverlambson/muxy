@@ -27,11 +27,7 @@ if TYPE_CHECKING:
     from muxy.rsgi import HTTPProtocol, HTTPScope, RSGIHTTPHandler
 
 try:
-    from cramjam import (
-        brotli,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-        gzip,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-        zstd,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-    )
+    from cramjam import brotli, gzip, zstd
 except ImportError as e:
     msg = (
         "Static files app requires the 'compress' extra. "

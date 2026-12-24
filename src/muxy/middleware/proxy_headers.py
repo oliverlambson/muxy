@@ -13,15 +13,14 @@ Headers left in scope.headers for direct access:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast, overload
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from muxy.rsgi import (
+        BuiltinMiddleware,
         HTTPProtocol,
         HTTPScope,
-        RSGIHandler,
+        RSGIDualHandler,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -78,7 +77,7 @@ def proxy_headers(
     *,
     trusted_proxies: frozenset[str],
     num_proxies: int = 1,
-) -> Callable[[RSGIHandler], RSGIHandler]:
+) -> BuiltinMiddleware:
     """Create proxy headers middleware.
 
     Parses `X-Forwarded-For` and `X-Forwarded-Proto` from trusted proxies
@@ -124,19 +123,13 @@ def proxy_headers(
     trust_all = "*" in trusted_proxies
     xff_index = -num_proxies
 
-    def middleware(handler: RSGIHandler) -> RSGIHandler:
-        @overload
-        async def proxied_handler(scope: HTTPScope, proto: HTTPProtocol) -> None: ...
-        @overload
-        async def proxied_handler(
-            scope: WebsocketScope, proto: WebsocketProtocol
-        ) -> None: ...
+    def middleware[H: (RSGIDualHandler, RSGIHTTPHandler, RSGIWebsocketHandler)](
+        handler: H,
+    ) -> H:
         async def proxied_handler(
             scope: HTTPScope | WebsocketScope,
             proto: HTTPProtocol | WebsocketProtocol,
         ) -> None:
-            nonlocal handler
-
             # Extract IP from "ip:port" or bare "ip" — computed once per request
             raw_client = scope.client
             if raw_client.startswith("["):
@@ -151,36 +144,24 @@ def proxy_headers(
                 host, _, port = raw_client.rpartition(":")
                 client_ip = host if host and port.isdigit() else raw_client
 
-            # Fast path: untrusted proxy, passthrough with zero overhead
-            if not (trust_all or client_ip in trusted_proxies):
-                if scope.proto == "http":
-                    handler = cast("RSGIHTTPHandler", handler)
-                    scope = cast("HTTPScope", scope)
-                    proto = cast("HTTPProtocol", proto)
-                    await handler(scope, proto)
-                else:
-                    handler = cast("RSGIWebsocketHandler", handler)
-                    scope = cast("WebsocketScope", scope)
-                    proto = cast("WebsocketProtocol", proto)
-                    await handler(scope, proto)
-                return
+            if trust_all or client_ip in trusted_proxies:
+                headers = scope.headers
+                xff = headers.get("x-forwarded-for")
+                xfp = headers.get("x-forwarded-proto")
+            else:
+                xff = xfp = None
 
-            headers = scope.headers
-            xff = headers.get("x-forwarded-for")
-            xfp = headers.get("x-forwarded-proto")
-
-            # No proxy headers present, passthrough
             if xff is None and xfp is None:
                 if scope.proto == "http":
-                    handler = cast("RSGIHTTPHandler", handler)
+                    http_handler = cast("RSGIHTTPHandler", handler)
                     scope = cast("HTTPScope", scope)
                     proto = cast("HTTPProtocol", proto)
-                    await handler(scope, proto)
+                    await http_handler(scope, proto)
                 else:
-                    handler = cast("RSGIWebsocketHandler", handler)
+                    ws_handler = cast("RSGIWebsocketHandler", handler)
                     scope = cast("WebsocketScope", scope)
                     proto = cast("WebsocketProtocol", proto)
-                    await handler(scope, proto)
+                    await ws_handler(scope, proto)
                 return
 
             # Parse X-Forwarded-For
@@ -206,7 +187,7 @@ def proxy_headers(
 
             # Wrap scope with overridden fields
             if scope.proto == "http":
-                handler = cast("RSGIHTTPHandler", handler)
+                http_handler = cast("RSGIHTTPHandler", handler)
                 proto = cast("HTTPProtocol", proto)
                 wrapped = _ProxiedHTTPScope(
                     cast("HTTPScope", scope),
@@ -214,9 +195,9 @@ def proxy_headers(
                     scheme,
                     raw_client,
                 )
-                await handler(wrapped, proto)  # type: ignore[arg-type]
+                await http_handler(wrapped, proto)  # type: ignore[arg-type]
             else:
-                handler = cast("RSGIWebsocketHandler", handler)
+                ws_handler = cast("RSGIWebsocketHandler", handler)
                 proto = cast("WebsocketProtocol", proto)
                 # Map HTTP scheme to WS scheme for websocket
                 ws_scheme = _WS_SCHEME_MAP.get(scheme, scheme)
@@ -226,7 +207,7 @@ def proxy_headers(
                     ws_scheme,
                     raw_client,
                 )
-                await handler(wrapped_ws, proto)  # type: ignore[arg-type]
+                await ws_handler(wrapped_ws, proto)  # type: ignore[arg-type]
 
         return proxied_handler
 

@@ -4,13 +4,14 @@ Inspired by go-chi/mux's Mux
 """
 
 from asyncio import AbstractEventLoop
-from collections.abc import Callable
 from functools import reduce
-from typing import Literal, overload
+from typing import Literal, cast, overload
 
 from .rsgi import (
     HTTPProtocol,
     HTTPScope,
+    RouterMiddleware,
+    RSGIDualHandler,
     RSGIHandler,
     RSGIHTTPHandler,
     RSGIWebsocketHandler,
@@ -19,22 +20,37 @@ from .rsgi import (
     WebsocketScope,
 )
 from .tree import (
+    HTTPLeafKey,
+    HTTPMethod,
     LeafKey,
+    Middleware,
     Node,
+    WebsocketMethod,
     add_route,
     finalize_tree,
     find_handler,
+    http_leaf_key,
     http_route,
     mount_tree,
     path_params,
+    route_leaf_key,
 )
 
 # --- IMPLEMENTATION -----------------------------------------------------------
-type Middleware[T] = Callable[[T], T]
-type HTTPMethod = Literal[
-    "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"
-]
-type WebsocketMethod = Literal["WEBSOCKET"]
+type HTTPMiddleware = Middleware[RSGIHTTPHandler]
+type WebsocketMiddleware = Middleware[RSGIWebsocketHandler]
+
+
+def _tree_middleware(
+    middleware: tuple[HTTPMiddleware | WebsocketMiddleware, ...],
+) -> tuple[Middleware[RSGIHandler], ...]:
+    # The generic tree stores both protocols together. Registration checks the
+    # middleware against its leaf, and lookup always returns the pair together.
+    return cast(tuple[Middleware[RSGIHandler], ...], middleware)
+
+
+async def _reject_websocket(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
+    proto.close(403)
 
 
 class Router:
@@ -63,31 +79,17 @@ class Router:
     async def __rsgi__(
         self, scope: Scope, proto: HTTPProtocol | WebsocketProtocol
     ) -> None:
-        handler, params, route = self._handler(
-            LeafKey(scope.method.upper())
+        handler, params, route = (
+            self._handler(http_leaf_key(scope.method), scope.path)
             if scope.proto == "http"
-            else LeafKey.WEBSOCKET,
-            scope.path,
+            else self._handler(LeafKey.WEBSOCKET, scope.path)
         )
         with path_params.set(params), http_route.set(route):
-            await handler(scope, proto)  # ty: ignore[invalid-argument-type]  -- handler will be correct type for scope.proto
+            await handler(scope, proto)  # ty: ignore[invalid-argument-type]  -- handler matches scope.proto
 
     @overload
     def _handler(
-        self,
-        method: Literal[
-            LeafKey.CONNECT,
-            LeafKey.DELETE,
-            LeafKey.GET,
-            LeafKey.HEAD,
-            LeafKey.OPTIONS,
-            LeafKey.PATCH,
-            LeafKey.POST,
-            LeafKey.PUT,
-            LeafKey.TRACE,
-            LeafKey.ANY_HTTP,
-        ],
-        path: str,
+        self, method: HTTPLeafKey, path: str
     ) -> tuple[RSGIHTTPHandler, dict[str, str], str]: ...
     @overload
     def _handler(
@@ -99,20 +101,25 @@ class Router:
         """Returns the handler to use for the request."""
         # path is unescaped by the rsgi server, so we don't need to use urllib.parse.(un)quote
         handler, middleware, params, route = find_handler(path, method, self._tree)
+        if handler is None:
+            return _reject_websocket, {}, ""
         wrapped_handler = reduce(lambda h, m: m(h), reversed(middleware), handler)
         return wrapped_handler, params, route
 
     def handle(
         self,
         path: str,
-        handler: RSGIHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        handler: RSGIDualHandler,
+        middleware: tuple[RouterMiddleware, ...] = (),
     ) -> None:
-        """Registers handler in tree at path for any http method or websocket, with optional middleware.
+        """Register a fallback for both HTTP and WebSocket requests at path.
 
-        This can be useful if you have a fully independent RSGI app you want to mount.
+        More specific registrations take precedence. Use method(None, ...) for
+        a fallback that only handles HTTP.
         """
-        self._tree = add_route(self._tree, LeafKey.ANY_HTTP, path, handler, middleware)
+        self._tree = add_route(
+            self._tree, LeafKey.ANY, path, handler, _tree_middleware(middleware)
+        )
 
     @overload
     def method(
@@ -120,7 +127,7 @@ class Router:
         method: HTTPMethod | None,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None: ...
     @overload
     def method(
@@ -128,113 +135,113 @@ class Router:
         method: WebsocketMethod,
         path: str,
         handler: RSGIWebsocketHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[WebsocketMiddleware, ...] = (),
     ) -> None: ...
     def method(
         self,
         method: HTTPMethod | WebsocketMethod | None,
         path: str,
         handler: RSGIHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] | tuple[WebsocketMiddleware, ...] = (),
     ) -> None:
-        """Registers handler in tree at path for method, with optional middleware."""
+        """Register a handler for one method. None matches any HTTP method."""
         self._tree = add_route(
             self._tree,
-            LeafKey(method) if method is not None else LeafKey.ANY_HTTP,
+            route_leaf_key(method),
             path,
             handler,
-            middleware,
+            _tree_middleware(middleware),
         )
 
     def connect(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for CONNECT, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.CONNECT, path, handler, middleware)
+        self.method("CONNECT", path, handler, middleware)
 
     def delete(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for DELETE, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.DELETE, path, handler, middleware)
+        self.method("DELETE", path, handler, middleware)
 
     def get(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for GET, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.GET, path, handler, middleware)
+        self.method("GET", path, handler, middleware)
 
     def head(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for HEAD, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.HEAD, path, handler, middleware)
+        self.method("HEAD", path, handler, middleware)
 
     def options(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for OPTIONS, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.OPTIONS, path, handler, middleware)
+        self.method("OPTIONS", path, handler, middleware)
 
     def patch(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for PATCH, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.PATCH, path, handler, middleware)
+        self.method("PATCH", path, handler, middleware)
 
     def post(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for POST, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.POST, path, handler, middleware)
+        self.method("POST", path, handler, middleware)
 
     def put(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for PUT, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.PUT, path, handler, middleware)
+        self.method("PUT", path, handler, middleware)
 
     def trace(
         self,
         path: str,
         handler: RSGIHTTPHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[HTTPMiddleware, ...] = (),
     ) -> None:
         """Registers http handler in tree at path for TRACE, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.TRACE, path, handler, middleware)
+        self.method("TRACE", path, handler, middleware)
 
     def websocket(
         self,
         path: str,
         handler: RSGIWebsocketHandler,
-        middleware: tuple[Middleware[RSGIHandler], ...] = (),
+        middleware: tuple[WebsocketMiddleware, ...] = (),
     ) -> None:
         """Registers websocket handler in tree at path, with optional middleware."""
-        self._tree = add_route(self._tree, LeafKey.WEBSOCKET, path, handler, middleware)
+        self.method("WEBSOCKET", path, handler, middleware)
 
     def not_found(self, handler: RSGIHTTPHandler) -> None:
         """Registers http handler for paths that can't be found."""
@@ -250,9 +257,11 @@ class Router:
             raise ValueError(msg)
         self._tree = self._tree.update(method_not_allowed_handler=handler)
 
-    def use(self, *middleware: Middleware[RSGIHandler]) -> None:
-        """Adds middleware to tree."""
-        self._tree = self._tree.update(middleware=self._tree.middleware + middleware)
+    def use(self, *middleware: RouterMiddleware) -> None:
+        """Wrap all routes, including mounted routes, preserving each protocol."""
+        self._tree = self._tree.update(
+            middleware=self._tree.middleware + _tree_middleware(middleware)
+        )
 
     def mount(self, path: str, router: Router) -> None:
         """Merges in another router at path."""

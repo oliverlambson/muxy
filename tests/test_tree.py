@@ -629,6 +629,18 @@ def test_format_routes() -> None:
     assert format_routes(finalized_tree) == expected
 
 
+def test_format_routes_distinguishes_fallbacks() -> None:
+    tree = add_route(unfinalized_tree, LeafKey.ANY, "/", static_handler)
+    tree = finalize_tree(tree, not_found_handler, method_not_allowed_handler, ())
+    assert [row.split() for row in format_routes(tree).splitlines()[:2]] == [
+        ["*", "/", "home_handler"],
+        ["ANY", "/", "static_handler"],
+    ]
+    rendered = format_routes(tree, tree=True)
+    assert "[*] home_handler" in rendered
+    assert "[ANY] static_handler" in rendered
+
+
 def test_format_routes_verbose() -> None:
     expected = "\n".join(
         [

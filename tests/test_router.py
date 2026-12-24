@@ -1,10 +1,27 @@
-from collections.abc import Callable
+from typing import Protocol
 
 import pytest
-from conftest import MockHTTPProtocol, mock_scope
+from conftest import (
+    MockHTTPProtocol,
+    MockWebsocketProtocol,
+    MockWebsocketScope,
+    mock_scope,
+)
 
-from muxy.router import Router, path_params
-from muxy.rsgi import HTTPProtocol, HTTPScope, RSGIHandler
+from muxy.middleware.compress import compress
+from muxy.middleware.otel import otel
+from muxy.middleware.proxy_headers import proxy_headers
+from muxy.router import Router, http_route, path_params
+from muxy.rsgi import (
+    HTTPProtocol,
+    HTTPScope,
+    RouterMiddleware,
+    RSGIHTTPHandler,
+    RSGIWebsocketHandler,
+    Scope,
+    WebsocketProtocol,
+    WebsocketScope,
+)
 
 mock_proto = MockHTTPProtocol()
 
@@ -287,7 +304,7 @@ async def test_middleware_use() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         pass
 
-    def middleware(f: RSGIHandler) -> RSGIHandler:
+    def middleware[T](f: T) -> T:
         call_order.append("middleware")
         return f
 
@@ -315,8 +332,8 @@ async def test_middleware_use_order_independent() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         pass
 
-    def make_middleware(call_order: list[str]) -> Callable[[RSGIHandler], RSGIHandler]:
-        def middleware(f: RSGIHandler) -> RSGIHandler:
+    def make_middleware(call_order: list[str]) -> RouterMiddleware:
+        def middleware[T](f: T) -> T:
             call_order.append("mw")
             return f
 
@@ -360,11 +377,11 @@ async def test_middleware_order() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         pass
 
-    def middleware1(f: RSGIHandler) -> RSGIHandler:
+    def middleware1[T](f: T) -> T:
         call_order.append("middleware1")
         return f
 
-    def middleware2(f: RSGIHandler) -> RSGIHandler:
+    def middleware2[T](f: T) -> T:
         call_order.append("middleware2")
         return f
 
@@ -397,7 +414,7 @@ async def test_middleware_per_route() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         pass
 
-    def route_middleware(f: RSGIHandler) -> RSGIHandler:
+    def route_middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
         call_order.append("route_middleware")
         return f
 
@@ -518,8 +535,8 @@ async def test_mount_at_root_multiple_with_middleware() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
 
-    def make_middleware(name: str) -> Callable[[RSGIHandler], RSGIHandler]:
-        def middleware(f: RSGIHandler) -> RSGIHandler:
+    def make_middleware(name: str) -> RouterMiddleware:
+        def middleware[T](f: T) -> T:
             called.append(f"mw_{name}")
             return f
 
@@ -564,11 +581,14 @@ async def test_mount_at_root_with_parent_middleware() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
 
-    def make_middleware(name: str) -> Callable[[RSGIHandler], RSGIHandler]:
-        def middleware(f: RSGIHandler) -> RSGIHandler:
-            async def wrapped(s: HTTPScope, p: HTTPProtocol) -> None:
+    class Handler[S, P](Protocol):
+        async def __call__(self, scope: S, proto: P, /) -> None: ...
+
+    def make_middleware(name: str) -> RouterMiddleware:
+        def middleware[S, P](f: Handler[S, P]) -> Handler[S, P]:
+            async def wrapped(scope: S, proto: P) -> None:
                 called.append(f"mw_{name}")
-                await f(s, p)  # ty: ignore[invalid-argument-type]
+                await f(scope, proto)
 
             return wrapped
 
@@ -590,14 +610,134 @@ async def test_mount_at_root_with_parent_middleware() -> None:
     assert called == ["mw_parent", "mw_child", "handler"]
 
 
-# --- Edge case tests ----------------------------------------------------------
+# --- Protocol dispatch --------------------------------------------------------
+def test_method_cannot_register_a_dual_fallback() -> None:
+    async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        proto.response_empty(200, [])
+
+    with pytest.raises(ValueError, match="ANY"):
+        Router().method("ANY", "/app", http)  # ty: ignore[no-matching-overload]
+
+
+@pytest.mark.asyncio
+async def test_mixed_routes_with_mounted_websocket() -> None:
+    calls: list[str] = []
+
+    def http_only(handler: RSGIHTTPHandler) -> RSGIHTTPHandler:
+        async def wrapped(scope: HTTPScope, proto: HTTPProtocol) -> None:
+            calls.append("http middleware")
+            await handler(scope, proto)
+
+        return wrapped
+
+    def ws_only(handler: RSGIWebsocketHandler) -> RSGIWebsocketHandler:
+        async def wrapped(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
+            calls.append("ws middleware")
+            await handler(scope, proto)
+
+        return wrapped
+
+    async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        calls.append(scope.scheme)
+        proto.response_empty(200, [])
+
+    async def ws(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
+        calls.append(scope.scheme)
+        assert path_params.get() == {"id": "42"}
+        assert http_route.get() == "/rooms/{id}"
+        proto.close(401)
+
+    child = Router()
+    child.websocket("/{id}", ws, middleware=(ws_only,))
+    router = Router(not_found_handler=http, method_not_allowed_handler=http)
+    router.use(proxy_headers(trusted_proxies=frozenset({"*"})), otel(), compress())
+    router.get("/rooms/{id}", http, middleware=(http_only,))
+    router.mount("/rooms", child)
+    router.finalize()
+
+    headers = {"x-forwarded-proto": "https"}
+    http_proto = MockHTTPProtocol()
+    await router.__rsgi__(mock_scope("/rooms/42", headers=headers), http_proto)
+    assert http_proto.response_status == 200
+    assert calls == ["http middleware", "https"]
+
+    calls.clear()
+    ws_proto = MockWebsocketProtocol()
+    await router.__rsgi__(
+        MockWebsocketScope(path="/rooms/42", headers=headers), ws_proto
+    )
+    assert ws_proto.close_status == 401
+    assert calls == ["ws middleware", "wss"]
+
+
+@pytest.mark.parametrize(
+    ("path", "http_status"),
+    [("/any", 200), ("/get", 405), ("/missing", 404), ("/prefix", 404)],
+)
+@pytest.mark.asyncio
+async def test_websocket_misses_skip_http_fallbacks(
+    path: str, http_status: int
+) -> None:
+    async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        proto.response_empty(200, [])
+
+    async def not_found(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        proto.response_empty(404, [])
+
+    async def method_not_allowed(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        proto.response_empty(405, [])
+
+    router = Router(
+        not_found_handler=not_found, method_not_allowed_handler=method_not_allowed
+    )
+    router.method(None, "/any", http)
+    router.get("/get", http)
+    router.get("/prefix/child", http)
+    router.finalize()
+
+    ws_proto = MockWebsocketProtocol()
+    await router.__rsgi__(MockWebsocketScope(path=path), ws_proto)
+    assert ws_proto.close_status == 403
+
+    for method in ("POST", "PROPFIND"):
+        http_proto = MockHTTPProtocol()
+        await router.__rsgi__(mock_scope(path, method), http_proto)
+        assert http_proto.response_status == http_status
+
+
+@pytest.mark.asyncio
+async def test_more_specific_routes_override_handle() -> None:
+    calls: list[str] = []
+
+    async def dual(scope: Scope, proto: HTTPProtocol | WebsocketProtocol) -> None:
+        calls.append("dual")
+
+    async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        calls.append("http")
+
+    async def ws(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
+        calls.append("ws")
+
+    router = Router(not_found_handler=dual, method_not_allowed_handler=dual)
+    router.handle("/app", dual)
+    router.method("WEBSOCKET", "/app", ws)
+    router.method(None, "/app", http)
+    router.finalize()
+
+    await router.__rsgi__(mock_scope("/app"), MockHTTPProtocol())
+    await router.__rsgi__(MockWebsocketScope(path="/app"), MockWebsocketProtocol())
+    # An HTTP method token alone cannot turn the request into an upgrade.
+    await router.__rsgi__(mock_scope("/app", "WEBSOCKET"), MockHTTPProtocol())
+    assert calls == ["http", "ws", "http"]
+
+
 @pytest.mark.asyncio
 async def test_handle_any_method() -> None:
-    """Test router.handle() matches any HTTP method."""
+    """Test router.handle() matches HTTP methods and WebSocket upgrades."""
     called: list[str] = []
 
-    async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
-        called.append(s.method)
+    async def handler(s: Scope, p: HTTPProtocol | WebsocketProtocol) -> None:
+        called.append(s.method if s.proto == "http" else "ws")
 
     async def not_found(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("404")
@@ -606,17 +746,22 @@ async def test_handle_any_method() -> None:
         called.append("405")
 
     router = Router()
-    router.handle("/any", handler)
+    router.handle("/any", compress()(handler))
     router.not_found(not_found)
     router.method_not_allowed(method_not_allowed)
     router.finalize()
 
-    for method in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
+    for method in ["GET", "POST", "PUT", "DELETE", "PATCH", "PROPFIND"]:
         called.clear()
         await router.__rsgi__(mock_scope("/any", method), mock_proto)
         assert called == [method]
 
+    called.clear()
+    await router.__rsgi__(MockWebsocketScope(path="/any"), MockWebsocketProtocol())
+    assert called == ["ws"]
 
+
+# --- Edge case tests ----------------------------------------------------------
 @pytest.mark.asyncio
 async def test_trailing_slash_404() -> None:
     """Test /admin/ is different from /admin (trailing slash = 404)."""

@@ -16,6 +16,35 @@ uv add muxy
 - **control** - control the full HTTP request/response cycle without digging through framework layers
 - **middleware** - apply common logic to path groups simply and clearly
 
+## HTTP and WebSocket routing
+
+HTTP and WebSocket routes can share a path. Once Muxy matches the path, it
+tries registrations in this order.
+
+| Request | First choice | Fallbacks in order | No match |
+| --- | --- | --- | --- |
+| HTTP | The specific method, e.g. `get()` | `method(None, ...)`, then `handle()` | HTTP 404 or 405 handler |
+| WebSocket | `websocket()` | `handle()` | Reject the upgrade with 403 |
+
+Use `method(None, path, handler)` for an HTTP-only handler that accepts any
+method. A handler registered with `handle()` must accept both HTTP and WebSocket
+requests.
+
+Route middleware takes and returns a handler for that route's protocol.
+`use()` also wraps routes on mounted routers, so its middleware must preserve
+both protocols. The same applies to middleware passed to `handle()`.
+
+If your middleware is annotated `RSGIHandler -> RSGIHandler`, use the specific
+handler type for a single protocol. For router-wide middleware, link the input
+and return types with a type parameter so the type checker can verify both.
+
+```python
+from muxy.rsgi import RSGIHTTPHandler, RSGIWebsocketHandler
+
+def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
+    ...
+```
+
 ## Inspiration
 
 Go's `net/http` and `go-chi/chi` are inspirations for `muxy`. I wanted their simplicity

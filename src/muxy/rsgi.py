@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from asyncio import AbstractEventLoop
 from collections.abc import Callable, Mapping
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, overload, runtime_checkable
 
 
 class RSGIHTTPPlain(Protocol):
@@ -79,6 +79,37 @@ class RSGIWebsocketHandler(Protocol):
 
 
 type RSGIHandler = RSGIHTTPHandler | RSGIWebsocketHandler
+
+
+class RSGIDualHandler(Protocol):
+    """A single handler that accepts both HTTP and WebSocket requests."""
+
+    @overload
+    async def __call__(self, scope: HTTPScope, proto: HTTPProtocol, /) -> None: ...
+    @overload
+    async def __call__(
+        self, scope: WebsocketScope, proto: WebsocketProtocol, /
+    ) -> None: ...
+
+
+class RouterMiddleware(Protocol):
+    """Middleware that preserves the protocol of each handler it wraps."""
+
+    @overload
+    def __call__(self, handler: RSGIHTTPHandler, /) -> RSGIHTTPHandler: ...
+    @overload
+    def __call__(self, handler: RSGIWebsocketHandler, /) -> RSGIWebsocketHandler: ...
+
+
+class BuiltinMiddleware(Protocol):
+    """Built-ins also preserve both signatures when wrapping a dual handler directly."""
+
+    @overload
+    def __call__(self, handler: RSGIDualHandler, /) -> RSGIDualHandler: ...
+    @overload
+    def __call__(self, handler: RSGIHTTPHandler, /) -> RSGIHTTPHandler: ...
+    @overload
+    def __call__(self, handler: RSGIWebsocketHandler, /) -> RSGIWebsocketHandler: ...
 
 
 type RSGIMiddleware = Callable[[RSGI], RSGI]
