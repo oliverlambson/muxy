@@ -25,11 +25,7 @@ if TYPE_CHECKING:
     )
 
 try:
-    from cramjam import (
-        brotli,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-        gzip,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-        zstd,  # ty: ignore[unresolved-import]  # fixed in cramjam >2.11
-    )
+    from cramjam import brotli, gzip, zstd
 except ImportError as e:
     msg = (
         "Compression middleware requires the 'compress' extra. "
@@ -41,7 +37,7 @@ except ImportError as e:
 class _StreamingCompressor(Protocol):
     """Protocol for cramjam streaming compressors."""
 
-    def compress(self, data: bytes) -> None: ...
+    def compress(self, data: bytes, /) -> int: ...
     def flush(self) -> Buffer: ...
     def finish(self) -> Buffer: ...
 
