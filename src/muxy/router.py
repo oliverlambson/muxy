@@ -4,7 +4,6 @@ Inspired by go-chi/mux's Mux
 """
 
 from asyncio import AbstractEventLoop
-from functools import reduce
 from typing import Literal, cast, overload
 
 from .rsgi import (
@@ -20,6 +19,7 @@ from .rsgi import (
     WebsocketScope,
 )
 from .tree import (
+    Dispatch,
     HTTPLeafKey,
     HTTPMethod,
     LeafKey,
@@ -27,8 +27,7 @@ from .tree import (
     Node,
     WebsocketMethod,
     add_route,
-    finalize_tree,
-    find_handler,
+    build_dispatch,
     http_leaf_key,
     http_route,
     mount_tree,
@@ -45,7 +44,7 @@ def _tree_middleware(
     middleware: tuple[HTTPMiddleware | WebsocketMiddleware, ...],
 ) -> tuple[Middleware[RSGIHandler], ...]:
     # The generic tree stores both protocols together. Registration checks the
-    # middleware against its leaf, and lookup always returns the pair together.
+    # middleware against its leaf before finalisation composes the pair.
     return cast(tuple[Middleware[RSGIHandler], ...], middleware)
 
 
@@ -54,9 +53,9 @@ async def _reject_websocket(scope: WebsocketScope, proto: WebsocketProtocol) -> 
 
 
 class Router:
-    __slots__ = ("_finalized", "_tree")
+    __slots__ = ("_dispatch", "_tree")
     _tree: Node[RSGIHandler]
-    _finalized: bool
+    _dispatch: Dispatch[RSGIHandler] | None
 
     def __init__(
         self,
@@ -68,7 +67,7 @@ class Router:
             not_found_handler=not_found_handler,
             method_not_allowed_handler=method_not_allowed_handler,
         )
-        self._finalized = False
+        self._dispatch = None
 
     @overload
     async def __rsgi__(self, scope: HTTPScope, proto: HTTPProtocol) -> None: ...
@@ -100,11 +99,10 @@ class Router:
     ) -> tuple[RSGIHandler, dict[str, str], str]:
         """Returns the handler to use for the request."""
         # path is unescaped by the rsgi server, so we don't need to use urllib.parse.(un)quote
-        handler, middleware, params, route = find_handler(path, method, self._tree)
-        if handler is None:
-            return _reject_websocket, {}, ""
-        wrapped_handler = reduce(lambda h, m: m(h), reversed(middleware), handler)
-        return wrapped_handler, params, route
+        if self._dispatch is None:
+            msg = "Call finalize() before dispatch"
+            raise RuntimeError(msg)
+        return self._dispatch(path, method)
 
     def handle(
         self,
@@ -117,6 +115,7 @@ class Router:
         More specific registrations take precedence. Use method(None, ...) for
         a fallback that only handles HTTP.
         """
+        self._check_mutable()
         self._tree = add_route(
             self._tree, LeafKey.ANY, path, handler, _tree_middleware(middleware)
         )
@@ -145,6 +144,7 @@ class Router:
         middleware: tuple[HTTPMiddleware, ...] | tuple[WebsocketMiddleware, ...] = (),
     ) -> None:
         """Register a handler for one method. None matches any HTTP method."""
+        self._check_mutable()
         self._tree = add_route(
             self._tree,
             route_leaf_key(method),
@@ -245,6 +245,7 @@ class Router:
 
     def not_found(self, handler: RSGIHTTPHandler) -> None:
         """Registers http handler for paths that can't be found."""
+        self._check_mutable()
         if self._tree.not_found_handler is not None:
             msg = "not found handler is already set"
             raise ValueError(msg)
@@ -252,6 +253,7 @@ class Router:
 
     def method_not_allowed(self, handler: RSGIHTTPHandler) -> None:
         """Registers http handler for paths where the method is unresolved."""
+        self._check_mutable()
         if self._tree.method_not_allowed_handler is not None:
             msg = "method not allowed handler is already set"
             raise ValueError(msg)
@@ -259,41 +261,32 @@ class Router:
 
     def use(self, *middleware: RouterMiddleware) -> None:
         """Wrap all routes, including mounted routes, preserving each protocol."""
+        self._check_mutable()
         self._tree = self._tree.update(
             middleware=self._tree.middleware + _tree_middleware(middleware)
         )
 
     def mount(self, path: str, router: Router) -> None:
         """Merges in another router at path."""
+        self._check_mutable()
         if path.endswith("/") and path != "/":
             msg = "mount path cannot end in /"
             raise ValueError(msg)
         self._tree = mount_tree(path, self._tree, router._tree)
 
+    def _check_mutable(self) -> None:
+        if self._dispatch is not None:
+            msg = "Router is already finalised"
+            raise RuntimeError(msg)
+
     def finalize(self) -> None:
-        """Finalize the router tree.
+        """Freeze registrations and compose middleware once per route.
 
-        Cascades not_found_handler, method_not_allowed_handler, and middleware
-        down through the routing tree. Idempotent - safe to call multiple times.
-
-        This is called automatically by __rsgi_init__ at server startup, but can
-        be called manually before forking workers to avoid re-finalization overhead.
+        Called automatically at Granian startup. Repeated calls are harmless.
+        A finalised router can still be mounted into another router.
         """
-        if self._finalized:
-            return
-        if self._tree.not_found_handler is None:
-            msg = "Router does not have not_found_handler"
-            raise ValueError(msg)
-        if self._tree.method_not_allowed_handler is None:
-            msg = "Router does not have method_not_allowed_handler"
-            raise ValueError(msg)
-        self._tree = finalize_tree(
-            self._tree,
-            self._tree.not_found_handler,
-            self._tree.method_not_allowed_handler,
-            (),
-        )
-        self._finalized = True
+        if self._dispatch is None:
+            self._dispatch = build_dispatch(self._tree, _reject_websocket)
 
     def __rsgi_init__(self, loop: AbstractEventLoop) -> None:
         """Called by RSGI server at startup. Finalizes the router tree."""

@@ -162,6 +162,13 @@ def test_finalize_tree() -> None:
         middleware=(),
     )
     assert tree == finalized_tree
+    handler, _, _, _ = find_handler("/admin/user/1/rename", LeafKey.POST, tree)
+    assert handler is not None
+    assert handler() == (
+        "admin_user_rename.admin_user_rename_middleware.admin_user_middleware.admin_middleware"
+    )
+    assert format_routes(tree) == format_routes(finalized_tree)
+    assert format_routes(tree, tree=True) == format_routes(finalized_tree, tree=True)
 
 
 def test_mount_tree() -> None:
@@ -312,16 +319,16 @@ def static_method_not_allowed_handler():
 
 
 # middleware
-def admin_middleware(s):
-    return s + ".admin_middleware"
+def admin_middleware(handler):
+    return lambda: handler() + ".admin_middleware"
 
 
-def admin_user_middleware(s):
-    return s + ".admin_user_middleware"
+def admin_user_middleware(handler):
+    return lambda: handler() + ".admin_user_middleware"
 
 
-def admin_user_rename_middleware(s):
-    return s + ".admin_user_rename_middleware"
+def admin_user_rename_middleware(handler):
+    return lambda: handler() + ".admin_user_rename_middleware"
 
 
 unfinalized_tree = Node(

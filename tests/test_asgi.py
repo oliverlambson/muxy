@@ -43,3 +43,49 @@ async def test_websocket_dispatch() -> None:
 
     await upgrade("/both")
     dual.assert_awaited_once()
+
+
+@pytest.mark.filterwarnings(
+    "ignore:The implementation of muxy-asgi is incomplete:UserWarning"
+)
+@pytest.mark.asyncio
+async def test_lifespan_composes_mounted_middleware_once() -> None:
+    from muxy._asgi import Router
+    from muxy._asgi.types import ASGIHandler, HTTPScope
+
+    handler = AsyncMock()
+    built: list[ASGIHandler] = []
+
+    def middleware(inner: ASGIHandler) -> ASGIHandler:
+        built.append(inner)
+        return inner
+
+    child = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    child.use(middleware)
+    child.get("/room", handler)
+    child.finalize()
+    parent = Router(not_found_handler=handler, method_not_allowed_handler=handler)
+    parent.mount("/api", child)
+    receive = AsyncMock(
+        side_effect=[{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+    )
+    await parent({"type": "lifespan", "version": "3.0"}, receive, AsyncMock())
+    assert built == [handler, handler]
+
+    parent.finalize()
+    with pytest.raises(RuntimeError, match="finalised"):
+        parent.get("/new", handler)
+    scope = HTTPScope(
+        type="http",
+        version="3.0",
+        http_version="1.1",
+        method="GET",
+        scheme="http",
+        path="/api/room",
+        query_string=b"",
+        headers=[],
+    )
+    for _ in range(2):
+        await parent(scope, AsyncMock(), AsyncMock())
+    assert handler.await_count == 2
+    assert built == [handler, handler]
