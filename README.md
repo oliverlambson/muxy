@@ -30,6 +30,10 @@ Use `method(None, path, handler)` for an HTTP-only handler that accepts any
 method. A handler registered with `handle()` must accept both HTTP and WebSocket
 requests.
 
+`path_params.get()` returns a mutable dictionary for the current request.
+Middleware and the handler share it. Changes stay local to that request,
+even when another request matches the same method and path.
+
 Route middleware takes and returns a handler for that route's protocol.
 `use()` also wraps routes on mounted routers, so its middleware must preserve
 both protocols. The same applies to middleware passed to `handle()`.

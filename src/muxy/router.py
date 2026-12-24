@@ -80,7 +80,7 @@ class Router(_RouterBase[RSGIHandler]):
             if scope.proto == "http"
             else self._handler(LeafKey.WEBSOCKET, scope.path)
         )
-        with path_params.set(params), http_route.set(route):
+        with path_params.set(params.copy()), http_route.set(route):
             await handler(scope, proto)  # ty: ignore[invalid-argument-type]  -- handler matches scope.proto
 
     @overload

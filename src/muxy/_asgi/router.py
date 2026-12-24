@@ -89,7 +89,7 @@ class Router(_RouterBase[ASGIHandler]):
                 if scope["type"] == "http"
                 else self._handler(LeafKey.WEBSOCKET, path)
             )
-            with path_params.set(params), http_route.set(route):
+            with path_params.set(params.copy()), http_route.set(route):
                 await handler(scope, receive, send)  # ty: ignore[invalid-argument-type]  - is correct just want to avoid casting
 
     async def _handle_lifespan(
