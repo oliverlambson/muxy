@@ -111,9 +111,11 @@ async def test_router_method_generic() -> None:
 async def test_cached_path_params_are_request_local(
     path: str, method: str, expected: dict[str, str]
 ) -> None:
+    seen: list[dict[str, str]] = []
+
     async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
         params = path_params.get()
-        assert params == expected
+        seen.append(params.copy())
         params.clear()
         params["extra"] = "request-specific"
 
@@ -124,10 +126,13 @@ async def test_cached_path_params_are_request_local(
 
     for _ in range(2):
         await router.__rsgi__(mock_scope(path, method), mock_proto)
+    assert seen == [expected, expected]
 
 
 @pytest.mark.asyncio
 async def test_concurrent_websockets_isolate_middleware_params() -> None:
+    seen: dict[str, dict[str, str]] = {}
+
     def annotate(handler: RSGIWebsocketHandler) -> RSGIWebsocketHandler:
         async def wrapped(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
             path_params.get()["client"] = scope.query_string
@@ -137,7 +142,7 @@ async def test_concurrent_websockets_isolate_middleware_params() -> None:
         return wrapped
 
     async def ws(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
-        assert path_params.get() == {"room": "a", "client": scope.query_string}
+        seen[scope.query_string] = path_params.get()
 
     async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
         pytest.fail("Unexpected HTTP dispatch")
@@ -155,6 +160,10 @@ async def test_concurrent_websockets_isolate_middleware_params() -> None:
             MockWebsocketProtocol(),
         ),
     )
+    assert seen == {
+        "first": {"room": "a", "client": "first"},
+        "second": {"room": "a", "client": "second"},
+    }
 
 
 @pytest.mark.asyncio

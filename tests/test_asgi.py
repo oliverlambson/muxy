@@ -13,8 +13,10 @@ async def test_cached_path_params_are_request_local() -> None:
     from muxy._asgi import Router, path_params
     from muxy._asgi.types import HTTPReceive, HTTPScope, HTTPSend
 
+    seen: list[str | None] = []
+
     async def handler(scope: HTTPScope, receive: HTTPReceive, send: HTTPSend) -> None:
-        assert path_params.get().pop("path", None) == "a/b"
+        seen.append(path_params.get().pop("path", None))
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
     router.get("/files/{path...}", handler)
@@ -31,6 +33,7 @@ async def test_cached_path_params_are_request_local() -> None:
             headers=[],
         )
         await router(scope, AsyncMock(), AsyncMock())
+    assert seen == ["a/b", "a/b"]
 
 
 @pytest.mark.filterwarnings(
