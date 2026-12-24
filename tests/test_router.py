@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from typing import Protocol
@@ -108,16 +109,16 @@ async def test_router_method_generic() -> None:
     ],
 )
 @pytest.mark.asyncio
-async def test_cached_path_params_are_request_local(
+async def test_cached_path_params_are_read_only(
     path: str, method: str, expected: dict[str, str]
 ) -> None:
-    seen: list[dict[str, str]] = []
+    seen: list[Mapping[str, str]] = []
 
     async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
         params = path_params.get()
-        seen.append(params.copy())
-        params.clear()
-        params["extra"] = "request-specific"
+        with pytest.raises(TypeError):
+            params["extra"] = "request-specific"  # ty: ignore[invalid-assignment]
+        seen.append(params)
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
     router.get("/users/{id}", handler)
@@ -130,25 +131,26 @@ async def test_cached_path_params_are_request_local(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_websockets_isolate_middleware_params() -> None:
-    seen: dict[str, dict[str, str]] = {}
+async def test_websocket_middleware_gets_read_only_path_params() -> None:
+    seen: dict[str, str] = {}
 
-    def annotate(handler: RSGIWebsocketHandler) -> RSGIWebsocketHandler:
+    def middleware(handler: RSGIWebsocketHandler) -> RSGIWebsocketHandler:
         async def wrapped(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
-            path_params.get()["client"] = scope.query_string
+            with pytest.raises(TypeError):
+                path_params.get()["room"] = "other"  # ty: ignore[invalid-assignment]
             await asyncio.sleep(0)
             await handler(scope, proto)
 
         return wrapped
 
     async def ws(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
-        seen[scope.query_string] = path_params.get()
+        seen[scope.query_string] = path_params.get()["room"]
 
     async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
         pytest.fail("Unexpected HTTP dispatch")
 
     router = Router(not_found_handler=http, method_not_allowed_handler=http)
-    router.websocket("/{room}", ws, middleware=(annotate,))
+    router.websocket("/{room}", ws, middleware=(middleware,))
     router.finalize()
 
     await asyncio.gather(
@@ -160,16 +162,13 @@ async def test_concurrent_websockets_isolate_middleware_params() -> None:
             MockWebsocketProtocol(),
         ),
     )
-    assert seen == {
-        "first": {"room": "a", "client": "first"},
-        "second": {"room": "a", "client": "second"},
-    }
+    assert seen == {"first": "a", "second": "a"}
 
 
 @pytest.mark.asyncio
 async def test_path_params_wildcard() -> None:
     """Test wildcard path parameter extraction."""
-    captured_params: list[dict[str, str]] = []
+    captured_params: list[Mapping[str, str]] = []
 
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
         captured_params.append(path_params.get())
@@ -193,7 +192,7 @@ async def test_path_params_wildcard() -> None:
 @pytest.mark.asyncio
 async def test_path_params_multiple() -> None:
     """Test multiple wildcard parameters."""
-    captured_params: list[dict[str, str]] = []
+    captured_params: list[Mapping[str, str]] = []
 
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
         captured_params.append(path_params.get())
@@ -217,7 +216,7 @@ async def test_path_params_multiple() -> None:
 @pytest.mark.asyncio
 async def test_path_params_catchall() -> None:
     """Test catch-all path parameter extraction."""
-    captured_params: list[dict[str, str]] = []
+    captured_params: list[Mapping[str, str]] = []
 
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
         captured_params.append(path_params.get())

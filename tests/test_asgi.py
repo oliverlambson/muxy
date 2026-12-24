@@ -9,14 +9,17 @@ import pytest
     "ignore:The implementation of muxy-asgi is incomplete:UserWarning"
 )
 @pytest.mark.asyncio
-async def test_cached_path_params_are_request_local() -> None:
+async def test_cached_path_params_are_read_only() -> None:
     from muxy._asgi import Router, path_params
     from muxy._asgi.types import HTTPReceive, HTTPScope, HTTPSend
 
     seen: list[str | None] = []
 
     async def handler(scope: HTTPScope, receive: HTTPReceive, send: HTTPSend) -> None:
-        seen.append(path_params.get().pop("path", None))
+        params = path_params.get()
+        with pytest.raises(TypeError):
+            params["path"] = "other"  # ty: ignore[invalid-assignment]
+        seen.append(params.get("path"))
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
     router.get("/files/{path...}", handler)

@@ -1,8 +1,9 @@
 """Checked by ty. Unused ignores are errors, so rejected calls must stay rejected."""
 
+from collections.abc import Mapping
 from typing import assert_type
 
-from muxy import Router
+from muxy import Router, path_params
 from muxy.middleware.compress import compress
 from muxy.middleware.otel import otel
 from muxy.middleware.proxy_headers import proxy_headers
@@ -13,6 +14,10 @@ from muxy.rsgi import (
     RSGIWebsocketHandler,
 )
 from muxy.tree import LeafKey
+
+
+def check_path_params() -> None:
+    assert_type(path_params.get(), Mapping[str, str])
 
 
 def check_middleware(

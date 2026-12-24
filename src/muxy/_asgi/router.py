@@ -3,6 +3,7 @@
 Inspired by go-chi/mux's Mux
 """
 
+from collections.abc import Mapping
 from typing import Literal, overload
 
 from muxy.tree import (
@@ -89,7 +90,7 @@ class Router(_RouterBase[ASGIHandler]):
                 if scope["type"] == "http"
                 else self._handler(LeafKey.WEBSOCKET, path)
             )
-            with path_params.set(params.copy()), http_route.set(route):
+            with path_params.set(params), http_route.set(route):
                 await handler(scope, receive, send)  # ty: ignore[invalid-argument-type]  - is correct just want to avoid casting
 
     async def _handle_lifespan(
@@ -128,14 +129,14 @@ class Router(_RouterBase[ASGIHandler]):
     @overload
     def _handler(
         self, method: HTTPLeafKey, path: str
-    ) -> tuple[ASGIHTTPHandler, dict[str, str], str]: ...
+    ) -> tuple[ASGIHTTPHandler, Mapping[str, str], str]: ...
     @overload
     def _handler(
         self, method: Literal[LeafKey.WEBSOCKET], path: str
-    ) -> tuple[ASGIWebsocketHandler, dict[str, str], str]: ...
+    ) -> tuple[ASGIWebsocketHandler, Mapping[str, str], str]: ...
     def _handler(
         self, method: LeafKey, path: str
-    ) -> tuple[ASGIHandler, dict[str, str], str]:
+    ) -> tuple[ASGIHandler, Mapping[str, str], str]:
         """Returns the handler to use for the request."""
         # path is unescaped by the rsgi server, so we don't need to use urllib.parse.(un)quote
         if self._dispatch is None:

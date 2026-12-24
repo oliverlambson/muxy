@@ -3,16 +3,17 @@
 Inspired by go 1.22+ net/http's routingNode
 """
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
 from threading import RLock
+from types import MappingProxyType
 from typing import Literal, Never
 
-path_params: ContextVar[dict[str, str]] = ContextVar("path_params")
+path_params: ContextVar[Mapping[str, str]] = ContextVar("path_params")
 http_route: ContextVar[str] = ContextVar("http_route")
 
 type Middleware[T] = Callable[[T], T]
@@ -336,18 +337,21 @@ def finalize_tree[T](
     )
 
 
-type Dispatch[T] = Callable[[str, LeafKey], tuple[T, dict[str, str], str]]
+type Dispatch[T] = Callable[[str, LeafKey], tuple[T, Mapping[str, str], str]]
+
+_EMPTY_PARAMS: Mapping[str, str] = MappingProxyType({})
 
 
 def _build_dispatch[T](root: Node[T], reject_websocket: T) -> Dispatch[T]:
     """Cache lookups per router so equal registrations never share wrappers."""
 
     @lru_cache(maxsize=1024)
-    def dispatch(path: str, method: LeafKey) -> tuple[T, dict[str, str], str]:
+    def dispatch(path: str, method: LeafKey) -> tuple[T, Mapping[str, str], str]:
         handler, _, params, route = find_handler(path, method, root)
         if handler is None:
-            return reject_websocket, {}, ""
-        return handler, params, route
+            return reject_websocket, _EMPTY_PARAMS, ""
+        # Wrap once on a cache miss. Requests can safely share the result.
+        return handler, MappingProxyType(params) if params else _EMPTY_PARAMS, route
 
     return dispatch
 
