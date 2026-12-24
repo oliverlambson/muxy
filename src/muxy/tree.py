@@ -30,6 +30,7 @@ class LeafKey(Enum):
 
     ANY_HTTP represents any http method
     WEBSOCKET matches a websocket connection
+    ANY is the fallback for both protocols
     """
 
     CONNECT = "CONNECT"  # Establish a connection to the server.
@@ -44,9 +45,35 @@ class LeafKey(Enum):
 
     ANY_HTTP = "ANY_HTTP"  # Any HTTP method.
     WEBSOCKET = "WEBSOCKET"  # Websocket connection. (The HTTP connection is upgraded before it's passed to the RSGI app.)
+    ANY = "ANY"
 
     def __repr__(self) -> str:
         return str(self.value)
+
+
+type HTTPLeafKey = Literal[
+    LeafKey.CONNECT,
+    LeafKey.DELETE,
+    LeafKey.GET,
+    LeafKey.HEAD,
+    LeafKey.OPTIONS,
+    LeafKey.PATCH,
+    LeafKey.POST,
+    LeafKey.PUT,
+    LeafKey.TRACE,
+    LeafKey.ANY_HTTP,
+]
+
+_HTTP_METHODS: dict[str, HTTPLeafKey] = {
+    key.value: key
+    for key in LeafKey
+    if key is not LeafKey.WEBSOCKET and key is not LeafKey.ANY
+}
+
+
+def http_leaf_key(method: str) -> HTTPLeafKey:
+    """An HTTP method token, even 'WEBSOCKET', can only select an HTTP route."""
+    return _HTTP_METHODS.get(method.upper(), LeafKey.ANY_HTTP)
 
 
 class FrozenDict[K, V](dict[K, V]):
@@ -115,17 +142,27 @@ class CatchAllNode[T]:
     child: Node[T]
 
 
+def _not_found[T](node: Node[T], method: LeafKey) -> T | None:
+    if method is LeafKey.WEBSOCKET:
+        return None
+    if node.not_found_handler is None:
+        msg = "No not found handler set"
+        raise ValueError(msg)
+    return node.not_found_handler
+
+
 @lru_cache(maxsize=1024)
 def find_handler[T](
     path: str,
     method: LeafKey,
     tree: Node[T],
-) -> tuple[T, tuple[Middleware[T], ...], dict[str, str], str]:
+) -> tuple[T | None, tuple[Middleware[T], ...], dict[str, str], str]:
     """Traverses the tree to find the best match handler.
 
     Each path segment priority is: exact match > wildcard match  > catchall match
-    If no matching node is found for the path, return not found handler
-    If matching node for path does not support method, return method not supported handler
+    HTTP requests try the exact method, ANY_HTTP, then ANY before the 404/405
+    handlers. WebSocket requests try WEBSOCKET then ANY. Return a None handler
+    on a WebSocket miss so the server adapter can reject the upgrade.
 
     Returns (handler, middleware, params, route_pattern) where route_pattern
     is the matched route (e.g. "/user/{id}") or "" for error handlers.
@@ -133,7 +170,6 @@ def find_handler[T](
     segments = path[1:].split("/")  # assumes leading "/"
 
     current = tree
-    child = None
     params = {}
     route_parts: list[str] = []
     for i, seg in enumerate(segments):
@@ -152,33 +188,26 @@ def find_handler[T](
             route_parts.append("{" + current.catchall.name + "...}")
             current = current.catchall.child  # traverse to catchall child
             break
-        # no match
-        if current.not_found_handler is None:
-            msg = "No not found handler set"
-            raise ValueError(msg)
-        return current.not_found_handler, (), {}, ""
+        return _not_found(current, method), (), {}, ""
 
     leaf = current.children.get(method)
+    if leaf is None and method is not LeafKey.WEBSOCKET:
+        leaf = current.children.get(LeafKey.ANY_HTTP)
     if leaf is None:
-        leaf = current.children.get(LeafKey.ANY_HTTP)  # fallback to any method handler
-        if leaf is None:
-            if any(isinstance(k, LeafKey) for k in current.children.keys()):
-                if current.method_not_allowed_handler is None:
-                    msg = "No method not allowed handler set"
-                    raise ValueError(msg)
-                return current.method_not_allowed_handler, (), params, ""
-            if current.not_found_handler is None:
-                msg = "No not found handler set"
-                raise ValueError(msg)
-            return current.not_found_handler, (), {}, ""
+        leaf = current.children.get(LeafKey.ANY)
+    if leaf is not None and leaf.handler is not None:
+        return leaf.handler, leaf.middleware, params, "/" + "/".join(route_parts)
 
-    if leaf.handler is None:
-        if current.not_found_handler is None:
-            msg = "No not found handler set"
+    if (
+        method is not LeafKey.WEBSOCKET
+        and leaf is None
+        and any(isinstance(k, LeafKey) for k in current.children)
+    ):
+        if current.method_not_allowed_handler is None:
+            msg = "No method not allowed handler set"
             raise ValueError(msg)
-        return current.not_found_handler, (), {}, ""
-
-    return leaf.handler, leaf.middleware, params, "/" + "/".join(route_parts)
+        return current.method_not_allowed_handler, (), params, ""
+    return _not_found(current, method), (), {}, ""
 
 
 def add_route[T](

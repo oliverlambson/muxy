@@ -1,12 +1,21 @@
 from __future__ import annotations
 
-from typing import ClassVar, cast
-
 import pytest
-from conftest import MockHTTPProtocol, mock_scope
+from conftest import (
+    MockHTTPProtocol,
+    MockWebsocketProtocol,
+    MockWebsocketScope,
+    mock_scope,
+)
 
 from muxy.middleware.proxy_headers import proxy_headers
-from muxy.rsgi import HTTPProtocol, HTTPScope, RSGIHTTPHandler
+from muxy.rsgi import (
+    HTTPProtocol,
+    HTTPScope,
+    RSGIHTTPHandler,
+    WebsocketProtocol,
+    WebsocketScope,
+)
 
 
 # --- helpers -----------------------------------------------------------------
@@ -25,7 +34,7 @@ def _make_middleware(
     num_proxies: int = 1,
 ) -> RSGIHTTPHandler:
     mw = proxy_headers(trusted_proxies=trusted_proxies, num_proxies=num_proxies)
-    return cast("RSGIHTTPHandler", mw(_echo_handler))
+    return mw(_echo_handler)
 
 
 # --- validation --------------------------------------------------------------
@@ -326,7 +335,7 @@ async def test_delegated_attributes() -> None:
         proto.response_empty(200, [])
 
     mw = proxy_headers(trusted_proxies=frozenset({"*"}))
-    wrapped = cast("RSGIHTTPHandler", mw(capture_handler))
+    wrapped = mw(capture_handler)
 
     scope = mock_scope(
         path="/test",
@@ -348,62 +357,18 @@ async def test_delegated_attributes() -> None:
 # --- websocket scheme mapping ------------------------------------------------
 
 
+@pytest.mark.parametrize(("forwarded", "expected"), [("https", "wss"), ("http", "ws")])
 @pytest.mark.asyncio
-async def test_websocket_scheme_mapped_https_to_wss() -> None:
-    """X-Forwarded-Proto 'https' maps to 'wss' for websocket scopes."""
-    captured: dict[str, object] = {}
+async def test_websocket_scheme_mapping(forwarded: str, expected: str) -> None:
+    captured: list[tuple[str, str]] = []
 
-    async def ws_handler(scope: object, proto: object) -> None:
-        captured["scheme"] = scope.scheme  # type: ignore[attr-defined]
-        captured["client"] = scope.client  # type: ignore[attr-defined]
+    async def ws_handler(scope: WebsocketScope, proto: WebsocketProtocol) -> None:
+        captured.append((scope.scheme, scope.client))
 
-    class FakeWsScope:
-        proto = "ws"
-        http_version = "1.1"
-        rsgi_version = "1.0"
-        server = "localhost"
-        client = "10.0.0.1"
-        scheme = "ws"
-        method = "GET"
-        path = "/"
-        query_string = ""
-        headers: ClassVar[dict[str, str]] = {
-            "x-forwarded-for": "1.2.3.4",
-            "x-forwarded-proto": "https",
-        }
-        authority = None
-
-    mw = proxy_headers(trusted_proxies=frozenset({"*"}))
-    wrapped = mw(ws_handler)
-    await wrapped(FakeWsScope(), None)  # type: ignore[arg-type]
-
-    assert captured["scheme"] == "wss"
-    assert captured["client"] == "1.2.3.4"
-
-
-@pytest.mark.asyncio
-async def test_websocket_scheme_mapped_http_to_ws() -> None:
-    """X-Forwarded-Proto 'http' maps to 'ws' for websocket scopes."""
-    captured: dict[str, object] = {}
-
-    async def ws_handler(scope: object, proto: object) -> None:
-        captured["scheme"] = scope.scheme  # type: ignore[attr-defined]
-
-    class FakeWsScope:
-        proto = "ws"
-        http_version = "1.1"
-        rsgi_version = "1.0"
-        server = "localhost"
-        client = "10.0.0.1"
-        scheme = "ws"
-        method = "GET"
-        path = "/"
-        query_string = ""
-        headers: ClassVar[dict[str, str]] = {"x-forwarded-proto": "http"}
-        authority = None
-
-    mw = proxy_headers(trusted_proxies=frozenset({"*"}))
-    wrapped = mw(ws_handler)
-    await wrapped(FakeWsScope(), None)  # type: ignore[arg-type]
-
-    assert captured["scheme"] == "ws"
+    scope = MockWebsocketScope(
+        client="10.0.0.1",
+        headers={"x-forwarded-for": "1.2.3.4", "x-forwarded-proto": forwarded},
+    )
+    wrapped = proxy_headers(trusted_proxies=frozenset({"*"}))(ws_handler)
+    await wrapped(scope, MockWebsocketProtocol())
+    assert captured == [(expected, "1.2.3.4")]

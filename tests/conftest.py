@@ -2,12 +2,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from muxy.rsgi import HTTPScope
+from muxy.rsgi import HTTPScope, WebsocketTransport
 
 
 @dataclass
-class MockHTTPScope:
-    proto: Literal["http"] = "http"
+class _MockScope:
     http_version: Literal["1", "1.1", "2"] = "1.1"
     rsgi_version: str = "1.0"
     server: str = "localhost"
@@ -18,6 +17,28 @@ class MockHTTPScope:
     query_string: str = ""
     headers: Mapping[str, str] = field(default_factory=dict)
     authority: str | None = None
+
+
+@dataclass
+class MockHTTPScope(_MockScope):
+    proto: Literal["http"] = "http"
+
+
+@dataclass
+class MockWebsocketScope(_MockScope):
+    proto: Literal["ws"] = "ws"
+    scheme: str = "ws"
+
+
+class MockWebsocketProtocol:
+    close_status: int | None = None
+
+    async def accept(self) -> WebsocketTransport:
+        raise NotImplementedError
+
+    def close(self, status: int | None) -> tuple[int, bool]:
+        self.close_status = status
+        return status or 0, False
 
 
 class MockHTTPStreamTransport:

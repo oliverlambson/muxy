@@ -8,16 +8,16 @@ Install with: uv add "muxy[otel]"
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Literal, cast, overload
+from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
     from muxy.rsgi import (
         HTTPProtocol,
         HTTPScope,
         HTTPStreamTransport,
-        RSGIHandler,
+        RouterMiddleware,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -189,7 +189,7 @@ def otel(
     meter_provider: metrics.MeterProvider | None = None,
     captured_request_headers: tuple[str, ...] = _DEFAULT_REQUEST_HEADERS,
     captured_span_attributes: tuple[_CapturedSpanAttribute, ...] = (),
-) -> Callable[[RSGIHandler], RSGIHandler]:
+) -> RouterMiddleware:
     """Create OpenTelemetry tracing and metrics middleware.
 
     Creates server spans and metrics with HTTP semantic conventions for each
@@ -257,27 +257,19 @@ def otel(
         captured_span_attributes
     )
 
-    def middleware(handler: RSGIHandler) -> RSGIHandler:
-        @overload
-        async def traced_handler(scope: HTTPScope, proto: HTTPProtocol) -> None: ...
-        @overload
-        async def traced_handler(
-            scope: WebsocketScope, proto: WebsocketProtocol
-        ) -> None: ...
+    def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
         async def traced_handler(
             scope: WebsocketScope | HTTPScope,
             proto: HTTPProtocol | WebsocketProtocol,
         ) -> None:
-            nonlocal handler
-
             if scope.proto != "http":  # passthrough websocket
-                handler = cast("RSGIWebsocketHandler", handler)
+                ws_handler = cast("RSGIWebsocketHandler", handler)
                 scope = cast("WebsocketScope", scope)
                 proto = cast("WebsocketProtocol", proto)
-                await handler(scope, proto)
+                await ws_handler(scope, proto)
                 return
 
-            handler = cast("RSGIHTTPHandler", handler)
+            http_handler = cast("RSGIHTTPHandler", handler)
             scope = cast("HTTPScope", scope)
             proto = cast("HTTPProtocol", proto)
 
@@ -349,7 +341,7 @@ def otel(
                 wrapped_proto = _TracingHTTPProtocol(proto)
                 error_type: str | None = None
                 try:
-                    await handler(scope, wrapped_proto)
+                    await http_handler(scope, wrapped_proto)
                 except Exception as exc:
                     error_type = type(exc).__name__
                     span.set_attribute("error.type", error_type)

@@ -7,7 +7,7 @@ Install with: uv add "muxy[compress]"
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, cast, overload
+from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
         HTTPProtocol,
         HTTPScope,
         HTTPStreamTransport,
-        RSGIHandler,
+        RouterMiddleware,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -462,7 +462,7 @@ def compress(
     compressible_types: frozenset[str] = DEFAULT_COMPRESSIBLE_TYPES,
     min_size: int = DEFAULT_MIN_SIZE,
     encodings: tuple[EncodingOption, ...] = DEFAULT_ENCODINGS,
-) -> Callable[[RSGIHandler], RSGIHandler]:
+) -> RouterMiddleware:
     """Create compression middleware.
 
     - Compresses relevant HTTP responses of wrapped handler, including streaming responses.
@@ -497,38 +497,30 @@ def compress(
     # Pre-compute encoding data once at middleware creation
     priorities, compressors = _build_encoding_cache(encodings)
 
-    def middleware(handler: RSGIHandler) -> RSGIHandler:
-        @overload
-        async def compressed_handler(scope: HTTPScope, proto: HTTPProtocol) -> None: ...
-        @overload
-        async def compressed_handler(
-            scope: WebsocketScope, proto: WebsocketProtocol
-        ) -> None: ...
+    def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
         async def compressed_handler(
             scope: WebsocketScope | HTTPScope, proto: HTTPProtocol | WebsocketProtocol
         ) -> None:
-            nonlocal handler
-
             if scope.proto != "http":  # passthrough websocket
-                handler = cast("RSGIWebsocketHandler", handler)
+                ws_handler = cast("RSGIWebsocketHandler", handler)
                 scope = cast("WebsocketScope", scope)
                 proto = cast("WebsocketProtocol", proto)
 
-                await handler(scope, proto)
+                await ws_handler(scope, proto)
                 return
 
-            handler = cast("RSGIHTTPHandler", handler)
+            http_handler = cast("RSGIHTTPHandler", handler)
             scope = cast("HTTPScope", scope)
             proto = cast("HTTPProtocol", proto)
 
             accept_encoding = scope.headers.get("accept-encoding")
             if accept_encoding is None:
-                await handler(scope, proto)
+                await http_handler(scope, proto)
                 return
 
             selected = _select_encoding(accept_encoding, priorities, compressors)
             if selected is None:
-                await handler(scope, proto)
+                await http_handler(scope, proto)
                 return
 
             encoding, compressor, streaming_factory = selected
@@ -541,7 +533,7 @@ def compress(
                 min_size,
             )
             try:
-                await handler(scope, wrapped_proto)
+                await http_handler(scope, wrapped_proto)
             finally:
                 await wrapped_proto._finalize()
 

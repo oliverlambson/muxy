@@ -1,5 +1,3 @@
-from typing import cast
-
 import pytest
 from conftest import MockHTTPProtocol, mock_scope
 from cramjam import (
@@ -17,7 +15,7 @@ from muxy.middleware.compress import (
     _select_encoding,
     compress,
 )
-from muxy.rsgi import HTTPProtocol, HTTPScope, RSGIHTTPHandler
+from muxy.rsgi import HTTPProtocol, HTTPScope
 
 
 # --- Unit tests for helper functions ------------------------------------------
@@ -184,7 +182,7 @@ async def test_compress_json_with_zstd() -> None:
         )
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "zstd, br, gzip"})
@@ -217,7 +215,7 @@ async def test_compress_json_with_brotli() -> None:
         )
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "br, gzip"})
@@ -245,7 +243,7 @@ async def test_compress_json_with_gzip() -> None:
         )
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -269,7 +267,7 @@ async def test_no_compression_without_accept_encoding() -> None:
         proto.response_str(200, [("content-type", "application/json")], body)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={})
@@ -289,7 +287,7 @@ async def test_no_compression_for_small_response() -> None:
         proto.response_str(200, [("content-type", "application/json")], small_body)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -308,7 +306,7 @@ async def test_no_compression_for_non_compressible_type() -> None:
         proto.response_bytes(200, [("content-type", "image/png")], body)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -332,7 +330,7 @@ async def test_no_double_compression() -> None:
         )
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -354,7 +352,7 @@ async def test_custom_min_size() -> None:
 
     # Default min_size is 500, so this shouldn't compress
     middleware_default = compress()
-    wrapped_default = cast(RSGIHTTPHandler, middleware_default(handler))
+    wrapped_default = middleware_default(handler)
 
     proto1 = MockHTTPProtocol()
     scope1 = mock_scope(headers={"accept-encoding": "gzip"})
@@ -365,7 +363,7 @@ async def test_custom_min_size() -> None:
 
     # With min_size=50, it should compress
     middleware_custom = compress(min_size=50)
-    wrapped_custom = cast(RSGIHTTPHandler, middleware_custom(handler))
+    wrapped_custom = middleware_custom(handler)
 
     proto2 = MockHTTPProtocol()
     scope2 = mock_scope(headers={"accept-encoding": "gzip"})
@@ -385,7 +383,7 @@ async def test_custom_compressible_types() -> None:
 
     # Default types don't include application/x-custom
     middleware_default = compress()
-    wrapped_default = cast(RSGIHTTPHandler, middleware_default(handler))
+    wrapped_default = middleware_default(handler)
 
     proto1 = MockHTTPProtocol()
     scope1 = mock_scope(headers={"accept-encoding": "gzip"})
@@ -396,7 +394,7 @@ async def test_custom_compressible_types() -> None:
 
     # With custom types including application/x-custom
     middleware_custom = compress(compressible_types=frozenset({"application/x-custom"}))
-    wrapped_custom = cast(RSGIHTTPHandler, middleware_custom(handler))
+    wrapped_custom = middleware_custom(handler)
 
     proto2 = MockHTTPProtocol()
     scope2 = mock_scope(headers={"accept-encoding": "gzip"})
@@ -415,7 +413,7 @@ async def test_response_bytes() -> None:
         proto.response_bytes(200, [("content-type", "application/json")], body)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -437,7 +435,7 @@ async def test_empty_response_not_compressed() -> None:
         proto.response_empty(204, [])
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -463,7 +461,7 @@ async def test_content_length_updated() -> None:
         )
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -502,7 +500,7 @@ async def test_stream_compression_zstd() -> None:
             await stream.send_bytes(chunk)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "zstd"})
@@ -531,7 +529,7 @@ async def test_stream_compression_brotli() -> None:
             await stream.send_bytes(chunk)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "br"})
@@ -557,7 +555,7 @@ async def test_stream_compression_gzip() -> None:
             await stream.send_bytes(chunk)
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -582,7 +580,7 @@ async def test_stream_send_str() -> None:
         await stream.send_str("world")
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "zstd"})
@@ -604,7 +602,7 @@ async def test_stream_no_compression_without_encoding() -> None:
         await stream.send_bytes(b"world")
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={})  # No accept-encoding
@@ -628,7 +626,7 @@ async def test_stream_no_compression_for_non_compressible_type() -> None:
         await stream.send_bytes(b"fake png data")
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})
@@ -655,7 +653,7 @@ async def test_stream_no_compression_with_existing_content_encoding() -> None:
         await stream.send_bytes(b"already compressed")
 
     middleware = compress()
-    wrapped = cast(RSGIHTTPHandler, middleware(handler))
+    wrapped = middleware(handler)
 
     proto = MockHTTPProtocol()
     scope = mock_scope(headers={"accept-encoding": "gzip"})

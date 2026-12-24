@@ -3,16 +3,20 @@
 Inspired by go-chi/mux's Mux
 """
 
-from collections.abc import Callable
 from functools import reduce
 from typing import Literal, overload
 
 from muxy.tree import (
+    HTTPLeafKey,
+    HTTPMethod,
     LeafKey,
+    Middleware,
     Node,
+    WebsocketMethod,
     add_route,
     finalize_tree,
     find_handler,
+    http_leaf_key,
     http_route,
     mount_tree,
     path_params,
@@ -31,17 +35,17 @@ from .types import (
     LifespanShutdownCompleteEvent,
     LifespanStartupCompleteEvent,
     LifespanStartupFailedEvent,
+    WebsocketCloseEvent,
     WebsocketReceive,
     WebsocketScope,
     WebsocketSend,
 )
 
-# --- IMPLEMENTATION -----------------------------------------------------------
-type Middleware[T] = Callable[[T], T]
-type HTTPMethod = Literal[
-    "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"
-]
-type WebsocketMethod = Literal["WEBSOCKET"]
+
+async def _reject_websocket(
+    scope: WebsocketScope, receive: WebsocketReceive, send: WebsocketSend
+) -> None:
+    await send(WebsocketCloseEvent(type="websocket.close"))
 
 
 class Router:
@@ -82,11 +86,11 @@ class Router:
         if scope["type"] == "lifespan":
             await self._handle_lifespan(receive, send)  # ty: ignore[invalid-argument-type]
         else:
-            handler, params, route = self._handler(
-                LeafKey(scope["method"].upper())
+            path = scope.get("path", "")
+            handler, params, route = (
+                self._handler(http_leaf_key(scope["method"]), path)
                 if scope["type"] == "http"
-                else LeafKey.WEBSOCKET,
-                scope.get("path", ""),
+                else self._handler(LeafKey.WEBSOCKET, path)
             )
             with path_params.set(params), http_route.set(route):
                 await handler(scope, receive, send)  # ty: ignore[invalid-argument-type]  - is correct just want to avoid casting
@@ -143,20 +147,7 @@ class Router:
 
     @overload
     def _handler(
-        self,
-        method: Literal[
-            LeafKey.CONNECT,
-            LeafKey.DELETE,
-            LeafKey.GET,
-            LeafKey.HEAD,
-            LeafKey.OPTIONS,
-            LeafKey.PATCH,
-            LeafKey.POST,
-            LeafKey.PUT,
-            LeafKey.TRACE,
-            LeafKey.ANY_HTTP,
-        ],
-        path: str,
+        self, method: HTTPLeafKey, path: str
     ) -> tuple[ASGIHTTPHandler, dict[str, str], str]: ...
     @overload
     def _handler(
@@ -168,6 +159,8 @@ class Router:
         """Returns the handler to use for the request."""
         # path is unescaped by the rsgi server, so we don't need to use urllib.parse.(un)quote
         handler, middleware, params, route = find_handler(path, method, self._tree)
+        if handler is None:
+            return _reject_websocket, {}, ""
         wrapped_handler = reduce(lambda h, m: m(h), reversed(middleware), handler)
         return wrapped_handler, params, route
 
@@ -181,7 +174,7 @@ class Router:
 
         This can be useful if you have a fully independent ASGI app you want to mount.
         """
-        self._tree = add_route(self._tree, LeafKey.ANY_HTTP, path, handler, middleware)
+        self._tree = add_route(self._tree, LeafKey.ANY, path, handler, middleware)
 
     @overload
     def method(
