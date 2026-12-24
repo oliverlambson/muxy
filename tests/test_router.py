@@ -282,7 +282,7 @@ def test_finalized_router_rejects_changes() -> None:
 
 
 def test_concurrent_startup_builds_one_chain() -> None:
-    started, second_worker = Event(), Event()
+    started, second_worker, release = Event(), Event(), Event()
     built: list[RSGIHTTPHandler] = []
 
     async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
@@ -291,7 +291,7 @@ def test_concurrent_startup_builds_one_chain() -> None:
     def middleware(f: RSGIHTTPHandler) -> RSGIHTTPHandler:
         built.append(f)
         started.set()
-        assert second_worker.wait(timeout=5)
+        assert release.wait(timeout=5)
         return f
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
@@ -305,12 +305,21 @@ def test_concurrent_startup_builds_one_chain() -> None:
         first = pool.submit(router.finalize)
         assert started.wait(timeout=5)
         second = pool.submit(start_second_worker)
+        try:
+            assert second_worker.wait(timeout=5)
+            # Both workers must wait until the first factory returns.
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.05)
+        finally:
+            release.set()
         first.result(timeout=5)
         second.result(timeout=5)
     assert built == [handler]
 
 
 def test_factories_cannot_change_or_refinalize_router() -> None:
+    built: list[RSGIHTTPHandler] = []
+
     async def handler(scope: HTTPScope, proto: HTTPProtocol) -> None:
         pass
 
@@ -319,11 +328,13 @@ def test_factories_cannot_change_or_refinalize_router() -> None:
             router.get("/late", handler)
         with pytest.raises(RuntimeError, match="in progress"):
             router.finalize()
+        built.append(f)
         return f
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
     router.get("/", handler, middleware=(middleware,))
     router.finalize()
+    assert built == [handler]
 
 
 @pytest.mark.asyncio

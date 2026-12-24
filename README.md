@@ -58,7 +58,8 @@ the error surfaces at startup and retrying rebuilds the chains.
 
 The returned handler still runs on each request. For `GET /users/{id}`,
 requests to `/users/1` and `/users/2` share a wrapper. A standalone child
-and each of its mounts get separate wrappers.
+and each of its mounts get separate wrappers. If multiple worker threads share
+a router, the wrapper can also run on different event loops.
 
 ```python
 from time import monotonic
