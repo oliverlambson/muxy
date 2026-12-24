@@ -378,7 +378,8 @@ class _RouterBase[T]:
             if path.endswith("/") and path != "/":
                 msg = "mount path cannot end in /"
                 raise ValueError(msg)
-            # Snapshot the child's registrations, including during worker startup.
+            # Read _tree first. A concurrent finalize() saves _registrations
+            # before replacing _tree, so we always mount the original defaults.
             child = router._tree
             self._tree = mount_tree(path, self._tree, router._registrations or child)
 

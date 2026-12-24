@@ -589,12 +589,20 @@ async def test_mount_preserves_handlers() -> None:
     async def method_not_allowed(s: HTTPScope, p: HTTPProtocol) -> None:
         called.append("405")
 
-    child = Router()
+    async def users_not_found(s: HTTPScope, p: HTTPProtocol) -> None:
+        called.append("users 404")
+
+    child = Router(
+        not_found_handler=not_found, method_not_allowed_handler=method_not_allowed
+    )
     child.get("/users", child_handler)
+    child.finalize()
 
     parent = Router()
     parent.get("/", parent_handler)
     parent.mount("/api", child)
+    # An inherited default on /users must not conflict with an explicit override.
+    parent.mount("/api/users", Router(not_found_handler=users_not_found))
     parent.not_found(not_found)
     parent.method_not_allowed(method_not_allowed)
     parent.finalize()
@@ -605,6 +613,12 @@ async def test_mount_preserves_handlers() -> None:
     called.clear()
     await parent.__rsgi__(mock_scope("/api/users", "GET"), mock_proto)
     assert called == ["child"]
+
+    called.clear()
+    await parent.__rsgi__(mock_scope("/api/missing"), mock_proto)
+    await parent.__rsgi__(mock_scope("/api/users/missing"), mock_proto)
+    await parent.__rsgi__(mock_scope("/api/users", "POST"), mock_proto)
+    assert called == ["404", "users 404", "405"]
 
 
 @pytest.mark.asyncio
