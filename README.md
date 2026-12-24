@@ -47,8 +47,8 @@ and return types with a type parameter so the type checker can verify both.
 ```python
 from muxy.rsgi import RSGIHTTPHandler, RSGIWebsocketHandler
 
-def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
-    ...
+
+def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H: ...
 ```
 
 ## Middleware lifetime
@@ -69,6 +69,7 @@ a router, the wrapper can also run on different event loops.
 
 ```python
 from time import monotonic
+
 
 def timing(handler):
     # Anything created here is shared by concurrent requests to this route.
@@ -101,8 +102,10 @@ from granian.server.embed import Server
 from muxy import Router
 from muxy.rsgi import HTTPProtocol, HTTPScope
 
+
 async def home(s: HTTPScope, p: HTTPProtocol) -> None:
     p.response_str(200, [], "Hello world!")
+
 
 async def main() -> None:
     router = Router()
@@ -113,6 +116,7 @@ async def main() -> None:
         await server.serve()
     except asyncio.CancelledError:
         await server.shutdown()
+
 
 if __name__ == "__main__":
     uvloop.run(main())
@@ -154,8 +158,10 @@ async def main() -> None:
 async def not_found(_scope: HTTPScope, proto: HTTPProtocol) -> None:
     proto.response_str(404, [("Content-Type", "text/plain")], "Not found")
 
+
 async def method_not_allowed(_scope: HTTPScope, proto: HTTPProtocol) -> None:
     proto.response_str(405, [("Content-Type", "text/plain")], "Method not allowed")
+
 
 async def home(s: HTTPScope, p: HTTPProtocol) -> None:
     p.response_str(200, [("Content-Type", "text/plain")], "Welcome home")
@@ -169,6 +175,7 @@ def user_router(db: sqlite3.Connection) -> Router:
     router.patch("/{id}", update_user(db))
     return router
 
+
 def get_users(db: sqlite3.Connection) -> RSGIHTTPHandler:
     # closure over handler function to make db available within the handler
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
@@ -179,6 +186,7 @@ def get_users(db: sqlite3.Connection) -> RSGIHTTPHandler:
         p.response_str(200, [], serialized)
 
     return handler
+
 
 def get_user(db: sqlite3.Connection) -> RSGIHTTPHandler:
     async def handler(s: Scope, p: HTTPProtocol) -> None:
@@ -198,6 +206,7 @@ def get_user(db: sqlite3.Connection) -> RSGIHTTPHandler:
         p.response_str(200, [("Content-Type", "application/json")], serialized)
 
     return handler
+
 
 def create_user(db: sqlite3.Connection) -> RSGIHTTPHandler:
     async def handler(s: HTTPScope, p: HTTPProtocol) -> None:
@@ -219,6 +228,7 @@ def create_user(db: sqlite3.Connection) -> RSGIHTTPHandler:
         p.response_str(201, [("Content-Type", "application/json")], serialized)
 
     return handler
+
 
 def update_user(db: sqlite3.Connection) -> RSGIHTTPHandler: ...
 

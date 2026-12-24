@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import pytest
@@ -35,7 +35,7 @@ async def _method_not_allowed(scope: HTTPScope, proto: HTTPProtocol) -> None:
 
 
 @asynccontextmanager
-async def run_server(router: Router) -> AsyncIterator[int]:
+async def run_server(router: Router) -> AsyncGenerator[int]:
     """Start a granian embedded server, yield the port, then clean up."""
     port = _get_free_port()
     server = Server(router, address="127.0.0.1", port=port)
@@ -48,7 +48,7 @@ async def run_server(router: Router) -> AsyncIterator[int]:
             w.close()
             await w.wait_closed()
             break
-        except (ConnectionRefusedError, OSError):
+        except ConnectionRefusedError, OSError:
             await asyncio.sleep(0.1)
     else:
         task.cancel()
