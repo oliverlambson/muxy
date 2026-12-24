@@ -611,6 +611,14 @@ async def test_mount_at_root_with_parent_middleware() -> None:
 
 
 # --- Protocol dispatch --------------------------------------------------------
+def test_method_cannot_register_a_dual_fallback() -> None:
+    async def http(scope: HTTPScope, proto: HTTPProtocol) -> None:
+        proto.response_empty(200, [])
+
+    with pytest.raises(ValueError, match="ANY"):
+        Router().method("ANY", "/app", http)  # ty: ignore[no-matching-overload]
+
+
 @pytest.mark.asyncio
 async def test_mixed_routes_with_mounted_websocket() -> None:
     calls: list[str] = []
@@ -742,7 +750,7 @@ async def test_handle_any_method() -> None:
     router.method_not_allowed(method_not_allowed)
     router.finalize()
 
-    for method in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
+    for method in ["GET", "POST", "PUT", "DELETE", "PATCH", "PROPFIND"]:
         called.clear()
         await router.__rsgi__(mock_scope("/any", method), mock_proto)
         assert called == [method]

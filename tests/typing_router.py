@@ -54,6 +54,10 @@ def check_middleware(
         proxy_headers(trusted_proxies=frozenset({"*"})),
     ):
         router.use(middleware)
+        router.get("/both", http, middleware=(middleware,))
+        router.websocket("/both", ws, middleware=(middleware,))
         router.handle("/app", dual, middleware=(middleware,))
+        router.handle("/wrapped", middleware(dual))
+        assert_type(middleware(dual), RSGIDualHandler)
         assert_type(middleware(http), RSGIHTTPHandler)
         assert_type(middleware(ws), RSGIWebsocketHandler)

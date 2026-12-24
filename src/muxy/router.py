@@ -33,6 +33,7 @@ from .tree import (
     http_route,
     mount_tree,
     path_params,
+    route_leaf_key,
 )
 
 # --- IMPLEMENTATION -----------------------------------------------------------
@@ -146,7 +147,7 @@ class Router:
         """Register a handler for one method. None matches any HTTP method."""
         self._tree = add_route(
             self._tree,
-            LeafKey(method) if method is not None else LeafKey.ANY_HTTP,
+            route_leaf_key(method),
             path,
             handler,
             _tree_middleware(middleware),

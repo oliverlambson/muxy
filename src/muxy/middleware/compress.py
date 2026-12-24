@@ -14,10 +14,11 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from muxy.rsgi import (
+        BuiltinMiddleware,
         HTTPProtocol,
         HTTPScope,
         HTTPStreamTransport,
-        RouterMiddleware,
+        RSGIDualHandler,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -458,7 +459,7 @@ def compress(
     compressible_types: frozenset[str] = DEFAULT_COMPRESSIBLE_TYPES,
     min_size: int = DEFAULT_MIN_SIZE,
     encodings: tuple[EncodingOption, ...] = DEFAULT_ENCODINGS,
-) -> RouterMiddleware:
+) -> BuiltinMiddleware:
     """Create compression middleware.
 
     - Compresses relevant HTTP responses of wrapped handler, including streaming responses.
@@ -493,7 +494,9 @@ def compress(
     # Pre-compute encoding data once at middleware creation
     priorities, compressors = _build_encoding_cache(encodings)
 
-    def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
+    def middleware[H: (RSGIDualHandler, RSGIHTTPHandler, RSGIWebsocketHandler)](
+        handler: H,
+    ) -> H:
         async def compressed_handler(
             scope: WebsocketScope | HTTPScope, proto: HTTPProtocol | WebsocketProtocol
         ) -> None:

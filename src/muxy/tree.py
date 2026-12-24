@@ -76,6 +76,17 @@ def http_leaf_key(method: str) -> HTTPLeafKey:
     return _HTTP_METHODS.get(method.upper(), LeafKey.ANY_HTTP)
 
 
+def route_leaf_key(method: HTTPMethod | WebsocketMethod | None) -> LeafKey:
+    """Resolve method() registrations, reserving the dual fallback for handle()."""
+    if method is None:
+        return LeafKey.ANY_HTTP
+    key = LeafKey(method)
+    if key is LeafKey.ANY:
+        msg = "ANY is reserved for handle()"
+        raise ValueError(msg)
+    return key
+
+
 class FrozenDict[K, V](dict[K, V]):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

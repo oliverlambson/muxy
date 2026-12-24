@@ -101,6 +101,17 @@ class RouterMiddleware(Protocol):
     def __call__(self, handler: RSGIWebsocketHandler, /) -> RSGIWebsocketHandler: ...
 
 
+class BuiltinMiddleware(Protocol):
+    """Built-ins also preserve both signatures when wrapping a dual handler directly."""
+
+    @overload
+    def __call__(self, handler: RSGIDualHandler, /) -> RSGIDualHandler: ...
+    @overload
+    def __call__(self, handler: RSGIHTTPHandler, /) -> RSGIHTTPHandler: ...
+    @overload
+    def __call__(self, handler: RSGIWebsocketHandler, /) -> RSGIWebsocketHandler: ...
+
+
 type RSGIMiddleware = Callable[[RSGI], RSGI]
 
 

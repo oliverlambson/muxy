@@ -17,9 +17,10 @@ from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from muxy.rsgi import (
+        BuiltinMiddleware,
         HTTPProtocol,
         HTTPScope,
-        RouterMiddleware,
+        RSGIDualHandler,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -76,7 +77,7 @@ def proxy_headers(
     *,
     trusted_proxies: frozenset[str],
     num_proxies: int = 1,
-) -> RouterMiddleware:
+) -> BuiltinMiddleware:
     """Create proxy headers middleware.
 
     Parses `X-Forwarded-For` and `X-Forwarded-Proto` from trusted proxies
@@ -122,7 +123,9 @@ def proxy_headers(
     trust_all = "*" in trusted_proxies
     xff_index = -num_proxies
 
-    def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
+    def middleware[H: (RSGIDualHandler, RSGIHTTPHandler, RSGIWebsocketHandler)](
+        handler: H,
+    ) -> H:
         async def proxied_handler(
             scope: HTTPScope | WebsocketScope,
             proto: HTTPProtocol | WebsocketProtocol,

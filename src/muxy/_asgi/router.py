@@ -20,6 +20,7 @@ from muxy.tree import (
     http_route,
     mount_tree,
     path_params,
+    route_leaf_key,
 )
 
 from .types import (
@@ -202,7 +203,7 @@ class Router:
         """Registers handler in tree at path for method, with optional middleware."""
         self._tree = add_route(
             self._tree,
-            LeafKey(method) if method is not None else LeafKey.ANY_HTTP,
+            route_leaf_key(method),
             path,
             handler,
             middleware,

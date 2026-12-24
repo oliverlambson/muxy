@@ -14,10 +14,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from muxy.rsgi import (
+        BuiltinMiddleware,
         HTTPProtocol,
         HTTPScope,
         HTTPStreamTransport,
-        RouterMiddleware,
+        RSGIDualHandler,
         RSGIHTTPHandler,
         RSGIWebsocketHandler,
         WebsocketProtocol,
@@ -189,7 +190,7 @@ def otel(
     meter_provider: metrics.MeterProvider | None = None,
     captured_request_headers: tuple[str, ...] = _DEFAULT_REQUEST_HEADERS,
     captured_span_attributes: tuple[_CapturedSpanAttribute, ...] = (),
-) -> RouterMiddleware:
+) -> BuiltinMiddleware:
     """Create OpenTelemetry tracing and metrics middleware.
 
     Creates server spans and metrics with HTTP semantic conventions for each
@@ -257,7 +258,9 @@ def otel(
         captured_span_attributes
     )
 
-    def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
+    def middleware[H: (RSGIDualHandler, RSGIHTTPHandler, RSGIWebsocketHandler)](
+        handler: H,
+    ) -> H:
         async def traced_handler(
             scope: WebsocketScope | HTTPScope,
             proto: HTTPProtocol | WebsocketProtocol,
