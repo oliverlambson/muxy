@@ -22,13 +22,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: actions/setup-python@v6
         with:
           python-version-file: pyproject.toml
       - run: uv build
-      - name: Upload sdist
-        uses: actions/upload-artifact@v4
+      - name: Upload wheel and source distribution
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
           path: dist
@@ -47,7 +47,7 @@ jobs:
           tag="${{ github.ref_name }}"
           [[ $tag =~ $pep440 ]]
         shell: bash
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-sdist
           path: dist
