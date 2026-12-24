@@ -1,6 +1,6 @@
 [project]
 name = "muxy"
-version = "0.1.0a27"
+version = "0.1.0a28"
 description = "Lightweight router for building HTTP services."
 readme = "README.md"
 license = "MIT"

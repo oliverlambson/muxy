@@ -209,7 +209,7 @@ wheels = [
 
 [[package]]
 name = "muxy"
-version = "0.1.0a27"
+version = "0.1.0a28"
 source = { editable = "." }
 
 [package.optional-dependencies]
