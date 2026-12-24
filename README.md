@@ -34,6 +34,17 @@ Route middleware takes and returns a handler for that route's protocol.
 `use()` also wraps routes on mounted routers, so its middleware must preserve
 both protocols. The same applies to middleware passed to `handle()`.
 
+If your middleware is annotated `RSGIHandler -> RSGIHandler`, use the specific
+handler type for a single protocol. For router-wide middleware, link the input
+and return types with a type parameter so the type checker can verify both.
+
+```python
+from muxy.rsgi import RSGIHTTPHandler, RSGIWebsocketHandler
+
+def middleware[H: (RSGIHTTPHandler, RSGIWebsocketHandler)](handler: H) -> H:
+    ...
+```
+
 ## Inspiration
 
 Go's `net/http` and `go-chi/chi` are inspirations for `muxy`. I wanted their simplicity

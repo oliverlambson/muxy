@@ -44,7 +44,7 @@ class LeafKey(Enum):
     TRACE = "TRACE"  # Perform a message loop-back test along the path to the target.
 
     ANY_HTTP = "ANY_HTTP"  # Any HTTP method.
-    WEBSOCKET = "WEBSOCKET"  # Websocket connection. (The HTTP connection is upgraded before it's passed to the RSGI app.)
+    WEBSOCKET = "WEBSOCKET"  # WebSocket connection.
     ANY = "ANY"
 
     def __repr__(self) -> str:
@@ -405,6 +405,9 @@ def format_routes[T](
     root: Node[T], *, verbose: bool = False, tree: bool = False
 ) -> str:
     """Format registered routes from a finalized tree as a human-readable string.
+
+    Both formats show `*` for the HTTP-only fallback and `ANY` for the
+    fallback that accepts both protocols.
 
     By default produces a column-aligned flat route list:
 

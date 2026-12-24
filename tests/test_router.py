@@ -699,9 +699,10 @@ async def test_websocket_misses_skip_http_fallbacks(
     await router.__rsgi__(MockWebsocketScope(path=path), ws_proto)
     assert ws_proto.close_status == 403
 
-    http_proto = MockHTTPProtocol()
-    await router.__rsgi__(mock_scope(path, "POST"), http_proto)
-    assert http_proto.response_status == http_status
+    for method in ("POST", "PROPFIND"):
+        http_proto = MockHTTPProtocol()
+        await router.__rsgi__(mock_scope(path, method), http_proto)
+        assert http_proto.response_status == http_status
 
 
 @pytest.mark.asyncio
@@ -745,7 +746,7 @@ async def test_handle_any_method() -> None:
         called.append("405")
 
     router = Router()
-    router.handle("/any", handler)
+    router.handle("/any", compress()(handler))
     router.not_found(not_found)
     router.method_not_allowed(method_not_allowed)
     router.finalize()

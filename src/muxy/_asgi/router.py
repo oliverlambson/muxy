@@ -171,9 +171,10 @@ class Router:
         handler: ASGIHandler,
         middleware: tuple[Middleware[ASGIHandler], ...] = (),
     ) -> None:
-        """Registers handler in tree at path for any http method or websocket, with optional middleware.
+        """Register a fallback for both HTTP and WebSocket requests at path.
 
-        This can be useful if you have a fully independent ASGI app you want to mount.
+        More specific registrations take precedence. Use method(None, ...) for
+        a fallback that only handles HTTP.
         """
         self._tree = add_route(self._tree, LeafKey.ANY, path, handler, middleware)
 
