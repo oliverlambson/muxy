@@ -4,6 +4,7 @@ Inspired by go-chi/mux's Mux
 """
 
 from asyncio import AbstractEventLoop
+from collections.abc import Mapping
 from typing import Literal, cast, overload
 
 from .rsgi import (
@@ -86,14 +87,14 @@ class Router(_RouterBase[RSGIHandler]):
     @overload
     def _handler(
         self, method: HTTPLeafKey, path: str
-    ) -> tuple[RSGIHTTPHandler, dict[str, str], str]: ...
+    ) -> tuple[RSGIHTTPHandler, Mapping[str, str], str]: ...
     @overload
     def _handler(
         self, method: Literal[LeafKey.WEBSOCKET], path: str
-    ) -> tuple[RSGIWebsocketHandler, dict[str, str], str]: ...
+    ) -> tuple[RSGIWebsocketHandler, Mapping[str, str], str]: ...
     def _handler(
         self, method: LeafKey, path: str
-    ) -> tuple[RSGIHandler, dict[str, str], str]:
+    ) -> tuple[RSGIHandler, Mapping[str, str], str]:
         """Returns the handler to use for the request."""
         # path is unescaped by the rsgi server, so we don't need to use urllib.parse.(un)quote
         if self._dispatch is None:
