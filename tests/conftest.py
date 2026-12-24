@@ -36,9 +36,8 @@ class MockWebsocketProtocol:
     async def accept(self) -> WebsocketTransport:
         raise NotImplementedError
 
-    def close(self, status: int | None) -> tuple[int, bool]:
+    def close(self, status: int | None = None) -> None:
         self.close_status = status
-        return status or 0, False
 
 
 class MockHTTPStreamTransport:

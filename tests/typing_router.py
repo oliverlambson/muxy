@@ -12,6 +12,7 @@ from muxy.rsgi import (
     RSGIHandler,
     RSGIHTTPHandler,
     RSGIWebsocketHandler,
+    WebsocketProtocol,
 )
 from muxy.tree import LeafKey
 
@@ -66,3 +67,8 @@ def check_middleware(
         assert_type(middleware(dual), RSGIDualHandler)
         assert_type(middleware(http), RSGIHTTPHandler)
         assert_type(middleware(ws), RSGIWebsocketHandler)
+
+
+def check_websocket_close(proto: WebsocketProtocol) -> None:
+    assert_type(proto.close(), None)
+    assert_type(proto.close(403), None)
