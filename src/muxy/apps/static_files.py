@@ -724,7 +724,7 @@ def static_files(
         outdir.mkdir(parents=True, exist_ok=True)
 
     # Build server priority map (lower = higher priority)
-    server_priority = {enc: i for i, enc in enumerate(encodings_tuple)}
+    server_priority: dict[str, int] = {enc: i for i, enc in enumerate(encodings_tuple)}
 
     # Pre-compress files and build mappings at startup
     start_time = time.perf_counter()
@@ -751,8 +751,7 @@ def static_files(
     # Decide path extraction strategy at creation time:
     # - prefix=None: use muxy's path_params (requires {path...} route)
     # - prefix=str: use prefix stripping (pure RSGI, works anywhere)
-    _use_path_params = prefix is None
-    if _use_path_params:
+    if prefix is None:
         try:
             from muxy import path_params as _path_params
         except ImportError:
@@ -785,12 +784,11 @@ def static_files(
     async def app(scope: HTTPScope, proto: HTTPProtocol) -> None:
         """RSGI handler for serving static files."""
         # Path extraction strategy decided at creation time
-        if _use_path_params:
+        if _path_params is not None:
             # muxy mode: get path from {path...} capture
-            raw_path = "/" + _path_params.get()["path"]  # ty: ignore[possibly-missing-attribute]  # guaranteed not None in muxy mode
+            raw_path = "/" + _path_params.get()["path"]
         else:
             # Pure RSGI mode: strip prefix from scope.path
-            assert prefix is not None  # guaranteed by not _use_path_params
             raw_path = scope.path
             if prefix and raw_path.startswith(prefix):
                 raw_path = raw_path[len(prefix) :]

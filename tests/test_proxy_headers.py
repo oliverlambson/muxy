@@ -331,7 +331,8 @@ async def test_delegated_attributes() -> None:
         captured["http_version"] = scope.http_version
         captured["client"] = scope.client
         captured["scheme"] = scope.scheme
-        captured["network_peer"] = scope.network_peer  # type: ignore[attr-defined]
+        captured["authority"] = scope.authority
+        captured["network_peer"] = getattr(scope, "network_peer", None)
         proto.response_empty(200, [])
 
     mw = proxy_headers(trusted_proxies=frozenset({"*"}))
@@ -339,6 +340,7 @@ async def test_delegated_attributes() -> None:
 
     scope = mock_scope(
         path="/test",
+        authority="proxy.example",
         method="POST",
         client="10.0.0.1:54321",
         headers={"x-forwarded-for": "1.2.3.4", "x-forwarded-proto": "https"},
@@ -351,6 +353,7 @@ async def test_delegated_attributes() -> None:
     assert captured["path"] == "/test"
     assert captured["client"] == "1.2.3.4"
     assert captured["scheme"] == "https"
+    assert captured["authority"] == "proxy.example"
     assert captured["network_peer"] == "10.0.0.1:54321"
 
 

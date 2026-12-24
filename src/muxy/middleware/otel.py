@@ -267,13 +267,11 @@ def otel(
         ) -> None:
             if scope.proto != "http":  # passthrough websocket
                 ws_handler = cast("RSGIWebsocketHandler", handler)
-                scope = cast("WebsocketScope", scope)
                 proto = cast("WebsocketProtocol", proto)
                 await ws_handler(scope, proto)
                 return
 
             http_handler = cast("RSGIHTTPHandler", handler)
-            scope = cast("HTTPScope", scope)
             proto = cast("HTTPProtocol", proto)
 
             # Extract propagated context from request headers

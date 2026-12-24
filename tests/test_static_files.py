@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Buffer, Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -434,8 +436,8 @@ class TestResponseHeaders:
 
         # Verify it matches actual file size
         assert proto.response_file_path is not None
-        actual_size = Path(proto.response_file_path).stat().st_size
-        assert int(content_length) == actual_size
+        stat = await asyncio.to_thread(Path(proto.response_file_path).stat)
+        assert int(content_length) == stat.st_size
 
     @pytest.mark.asyncio
     async def test_cache_control_header(self, static_dir: Path) -> None:
@@ -697,58 +699,30 @@ class TestDecompression:
     """Verify compressed files can be decompressed correctly."""
 
     @pytest.mark.asyncio
-    async def test_zstd_decompresses_correctly(self, static_dir: Path) -> None:
-        """Verify zstd compressed file can be decompressed."""
+    @pytest.mark.parametrize(
+        ("encoding", "decompress"),
+        [
+            ("zstd", zstd.decompress),
+            ("br", brotli.decompress),
+            ("gzip", gzip.decompress),
+        ],
+    )
+    async def test_decompresses_correctly(
+        self, static_dir: Path, encoding: str, decompress: Callable[[bytes], Buffer]
+    ) -> None:
         app, url_path = static_files(static_dir, prefix="/static")
         url = url_path("styles.css")
         assert url is not None
 
         proto = MockHTTPProtocol()
-        scope = mock_scope(path=url, headers={"accept-encoding": "zstd"})
+        scope = mock_scope(path=url, headers={"accept-encoding": encoding})
         await app(scope, proto)
 
         assert proto.response_file_path is not None
-        compressed_data = Path(proto.response_file_path).read_bytes()
-        decompressed = bytes(zstd.decompress(compressed_data))
-
-        original = (static_dir / "styles.css").read_bytes()
-        assert decompressed == original
-
-    @pytest.mark.asyncio
-    async def test_brotli_decompresses_correctly(self, static_dir: Path) -> None:
-        """Verify brotli compressed file can be decompressed."""
-        app, url_path = static_files(static_dir, prefix="/static")
-        url = url_path("styles.css")
-        assert url is not None
-
-        proto = MockHTTPProtocol()
-        scope = mock_scope(path=url, headers={"accept-encoding": "br"})
-        await app(scope, proto)
-
-        assert proto.response_file_path is not None
-        compressed_data = Path(proto.response_file_path).read_bytes()
-        decompressed = bytes(brotli.decompress(compressed_data))
-
-        original = (static_dir / "styles.css").read_bytes()
-        assert decompressed == original
-
-    @pytest.mark.asyncio
-    async def test_gzip_decompresses_correctly(self, static_dir: Path) -> None:
-        """Verify gzip compressed file can be decompressed."""
-        app, url_path = static_files(static_dir, prefix="/static")
-        url = url_path("styles.css")
-        assert url is not None
-
-        proto = MockHTTPProtocol()
-        scope = mock_scope(path=url, headers={"accept-encoding": "gzip"})
-        await app(scope, proto)
-
-        assert proto.response_file_path is not None
-        compressed_data = Path(proto.response_file_path).read_bytes()
-        decompressed = bytes(gzip.decompress(compressed_data))
-
-        original = (static_dir / "styles.css").read_bytes()
-        assert decompressed == original
+        compressed = Path(proto.response_file_path)
+        compressed_data = await asyncio.to_thread(compressed.read_bytes)
+        original = await asyncio.to_thread((static_dir / "styles.css").read_bytes)
+        assert bytes(decompress(compressed_data)) == original
 
 
 # --- Integration tests: Prefix parameter -------------------------------------

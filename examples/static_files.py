@@ -59,15 +59,7 @@ async def main() -> None:
         print(f"  logo.png -> {url_path('logo.png')}", file=sys.stderr)
         print(file=sys.stderr)
 
-        # Show compressed file variants created
-        print("--- Compressed variants created ---", file=sys.stderr)
-        for f in sorted(static_dir.rglob("*")):
-            if f.is_file():
-                print(
-                    f"  {f.relative_to(static_dir)} ({f.stat().st_size} bytes)",
-                    file=sys.stderr,
-                )
-        print(file=sys.stderr)
+        await asyncio.to_thread(show_compressed_variants, static_dir)
 
         # Set up router
         router = Router()
@@ -81,6 +73,17 @@ async def main() -> None:
         await asyncio.sleep(0.1)
         await requests(url_path)
         task.cancel()
+
+
+def show_compressed_variants(static_dir: Path) -> None:
+    print("--- Compressed variants created ---", file=sys.stderr)
+    for f in sorted(static_dir.rglob("*")):
+        if f.is_file():
+            print(
+                f"  {f.relative_to(static_dir)} ({f.stat().st_size} bytes)",
+                file=sys.stderr,
+            )
+    print(file=sys.stderr)
 
 
 def create_sample_files(static_dir: Path) -> None:

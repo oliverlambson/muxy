@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Buffer, Callable
+    from collections.abc import AsyncIterator, Buffer, Callable, Mapping
     from typing import Literal
 
     from muxy.rsgi import (
@@ -87,12 +87,12 @@ def _get_streaming_compressor_factory(
     return lambda: compressor.Compressor(level=level)
 
 
-def _get_compression_level[T: int](
-    compression_type: CompressionType, levels: T | dict[CompressionType, T]
-) -> T:
-    if isinstance(levels, dict):
-        return levels[compression_type]
-    return levels
+def _get_compression_level(
+    compression_type: CompressionType, levels: int | Mapping[CompressionType, int]
+) -> int:
+    if isinstance(levels, int):
+        return levels
+    return levels[compression_type]
 
 
 # Default compressible MIME types
@@ -169,8 +169,8 @@ def _build_encoding_cache(
 
     Called once at middleware creation, not per-request.
     """
-    priorities = {encodings[i][0]: i for i in range(len(encodings))}
-    compressors = {
+    priorities: dict[str, int] = {name: i for i, (name, _) in enumerate(encodings)}
+    compressors: dict[str, _EncodingData] = {
         encoding[0]: (
             _get_compressor(encoding[0], encoding),
             _get_streaming_compressor_factory(encoding[0], encoding),
@@ -502,14 +502,12 @@ def compress(
         ) -> None:
             if scope.proto != "http":  # passthrough websocket
                 ws_handler = cast("RSGIWebsocketHandler", handler)
-                scope = cast("WebsocketScope", scope)
                 proto = cast("WebsocketProtocol", proto)
 
                 await ws_handler(scope, proto)
                 return
 
             http_handler = cast("RSGIHTTPHandler", handler)
-            scope = cast("HTTPScope", scope)
             proto = cast("HTTPProtocol", proto)
 
             accept_encoding = scope.headers.get("accept-encoding")

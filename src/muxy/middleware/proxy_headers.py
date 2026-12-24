@@ -154,12 +154,10 @@ def proxy_headers(
             if xff is None and xfp is None:
                 if scope.proto == "http":
                     http_handler = cast("RSGIHTTPHandler", handler)
-                    scope = cast("HTTPScope", scope)
                     proto = cast("HTTPProtocol", proto)
                     await http_handler(scope, proto)
                 else:
                     ws_handler = cast("RSGIWebsocketHandler", handler)
-                    scope = cast("WebsocketScope", scope)
                     proto = cast("WebsocketProtocol", proto)
                     await ws_handler(scope, proto)
                 return
@@ -190,24 +188,24 @@ def proxy_headers(
                 http_handler = cast("RSGIHTTPHandler", handler)
                 proto = cast("HTTPProtocol", proto)
                 wrapped = _ProxiedHTTPScope(
-                    cast("HTTPScope", scope),
+                    scope,
                     client,
                     scheme,
                     raw_client,
                 )
-                await http_handler(wrapped, proto)  # type: ignore[arg-type]
+                await http_handler(cast("HTTPScope", wrapped), proto)
             else:
                 ws_handler = cast("RSGIWebsocketHandler", handler)
                 proto = cast("WebsocketProtocol", proto)
                 # Map HTTP scheme to WS scheme for websocket
                 ws_scheme = _WS_SCHEME_MAP.get(scheme, scheme)
                 wrapped_ws = _ProxiedWebsocketScope(
-                    cast("WebsocketScope", scope),
+                    scope,
                     client,
                     ws_scheme,
                     raw_client,
                 )
-                await ws_handler(wrapped_ws, proto)  # type: ignore[arg-type]
+                await ws_handler(cast("WebsocketScope", wrapped_ws), proto)
 
         return proxied_handler
 
