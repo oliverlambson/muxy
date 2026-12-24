@@ -118,6 +118,7 @@ async def test_cached_path_params_are_read_only(
         params = path_params.get()
         with pytest.raises(TypeError):
             params["extra"] = "request-specific"  # ty: ignore[invalid-assignment]
+        assert dict(params).pop("id", None) == expected.get("id")
         seen.append(params)
 
     router = Router(not_found_handler=handler, method_not_allowed_handler=handler)
@@ -153,16 +154,14 @@ async def test_websocket_middleware_gets_read_only_path_params() -> None:
     router.websocket("/{room}", ws, middleware=(middleware,))
     router.finalize()
 
+    async def connect(room: str, client: str) -> None:
+        scope = MockWebsocketScope(path=f"/{room}", query_string=client)
+        await router.__rsgi__(scope, MockWebsocketProtocol())
+
     await asyncio.gather(
-        router.__rsgi__(
-            MockWebsocketScope(path="/a", query_string="first"), MockWebsocketProtocol()
-        ),
-        router.__rsgi__(
-            MockWebsocketScope(path="/a", query_string="second"),
-            MockWebsocketProtocol(),
-        ),
+        connect("a", "first"), connect("a", "second"), connect("b", "third")
     )
-    assert seen == {"first": "a", "second": "a"}
+    assert seen == {"first": "a", "second": "a", "third": "b"}
 
 
 @pytest.mark.asyncio
